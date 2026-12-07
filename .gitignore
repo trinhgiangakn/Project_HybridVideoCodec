@@ -1,0 +1,36 @@
+# Python cache & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Testing & Jupyter
+.pytest_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Media, encoded bitstreams & generated report artifacts
+*.dvid
+*.yuv
+*.mp4
+*.avi
+data/*
+!data/.gitkeep
+report_figures/*.png
+report_figures/*.pdf
+!report_figures/.gitkeep
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

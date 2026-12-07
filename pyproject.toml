@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hvc"
+version = "0.1.0"
+description = "Hybrid H.264-lite Video Codec (Zero-Drift DSP Project)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "opencv-python>=4.8",
+    "PyWavelets>=1.4",
+    "av>=10.0",
+    "imageio>=2.31",
+    "scikit-image>=0.21",
+    "matplotlib>=3.7",
+    "numba>=0.58",
+    "streamlit>=1.28",
+    "pytest>=7.4",
+]
+
+[tool.setuptools.packages.find]
+include = ["hvc*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"
