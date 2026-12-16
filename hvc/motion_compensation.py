@@ -64,3 +64,38 @@ def predict_mvp(
     mvp_x = int(np.median(xs))
     mvp_y = int(np.median(ys))
     return np.int16(mvp_x), np.int16(mvp_y)
+
+
+def compensate_luma_block(
+    planes: np.ndarray,
+    r: int,
+    c: int,
+    size: int,
+    mv_x: int | np.integer,
+    mv_y: int | np.integer,
+) -> np.ndarray:
+    """Extract a motion-compensated Luma prediction block from half-pel planes.
+
+    Args:
+        planes: Half-pel reference planes of shape (4, H, W), dtype uint8.
+            Phase index: 0=(0,0), 1=(0.5,0), 2=(0,0.5), 3=(0.5,0.5).
+        r: Top-left row coordinate of the target block.
+        c: Top-left column coordinate of the target block.
+        size: Block size (16 or 8).
+        mv_x: Horizontal motion vector in half-pel units.
+        mv_y: Vertical motion vector in half-pel units.
+
+    Returns:
+        Predicted Luma block of shape (size, size), dtype uint8.
+    """
+    _, h, w = planes.shape
+    mv_x_int = int(mv_x)
+    mv_y_int = int(mv_y)
+
+    phase_idx = ((mv_y_int & 1) << 1) | (mv_x_int & 1)
+    dx = mv_x_int >> 1
+    dy = mv_y_int >> 1
+
+    rows = np.clip(np.arange(r + dy, r + dy + size), 0, h - 1)
+    cols = np.clip(np.arange(c + dx, c + dx + size), 0, w - 1)
+    return planes[phase_idx][np.ix_(rows, cols)]
