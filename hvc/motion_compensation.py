@@ -99,3 +99,53 @@ def compensate_luma_block(
     rows = np.clip(np.arange(r + dy, r + dy + size), 0, h - 1)
     cols = np.clip(np.arange(c + dx, c + dx + size), 0, w - 1)
     return planes[phase_idx][np.ix_(rows, cols)]
+
+
+def compensate_chroma_block(
+    ref_c: np.ndarray,
+    r_c: int,
+    c_c: int,
+    size_c: int,
+    mv_x: int | np.integer,
+    mv_y: int | np.integer,
+) -> np.ndarray:
+    """Extract a motion-compensated Chroma (4:2:0) block via 1/4-pixel bilinear interpolation.
+
+    Args:
+        ref_c: Reconstructed Chroma reference plane of shape (H//2, W//2), dtype uint8.
+        r_c: Top-left row coordinate in Chroma plane.
+        c_c: Top-left column coordinate in Chroma plane.
+        size_c: Chroma block size (8 or 4).
+        mv_x: Luma horizontal motion vector in half-pel units (1/4-pel in Chroma).
+        mv_y: Luma vertical motion vector in half-pel units (1/4-pel in Chroma).
+
+    Returns:
+        Predicted Chroma block of shape (size_c, size_c), dtype uint8.
+    """
+    hc, wc = ref_c.shape
+    mv_x_int = int(mv_x)
+    mv_y_int = int(mv_y)
+
+    dx = mv_x_int >> 2
+    dy = mv_y_int >> 2
+    fx = mv_x_int & 3
+    fy = mv_y_int & 3
+
+    y0 = np.clip(np.arange(r_c + dy, r_c + dy + size_c), 0, hc - 1)
+    x0 = np.clip(np.arange(c_c + dx, c_c + dx + size_c), 0, wc - 1)
+
+    if fx == 0 and fy == 0:
+        return ref_c[np.ix_(y0, x0)]
+
+    y1 = np.clip(np.arange(r_c + dy + 1, r_c + dy + size_c + 1), 0, hc - 1)
+    x1 = np.clip(np.arange(c_c + dx + 1, c_c + dx + size_c + 1), 0, wc - 1)
+
+    a = ref_c[np.ix_(y0, x0)].astype(np.int32)
+    b = ref_c[np.ix_(y0, x1)].astype(np.int32)
+    c_px = ref_c[np.ix_(y1, x0)].astype(np.int32)
+    d = ref_c[np.ix_(y1, x1)].astype(np.int32)
+
+    wx0, wx1 = 4 - fx, fx
+    wy0, wy1 = 4 - fy, fy
+    pred = (wy0 * (wx0 * a + wx1 * b) + wy1 * (wx0 * c_px + wx1 * d) + 8) >> 4
+    return pred.astype(np.uint8)
