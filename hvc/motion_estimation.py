@@ -65,6 +65,78 @@ def _compute_sad_clamped(
 
 
 @njit
+def _compute_sad_halfpel_clamped(
+    cur_blk: np.ndarray,
+    planes: np.ndarray,
+    r: int,
+    c: int,
+    size: int,
+    mv_x: int,
+    mv_y: int,
+) -> int:
+    """Compute SAD between cur_blk and half-pel planes at half-pel MV (mv_x, mv_y) with edge clamping."""
+    _, h, w = planes.shape
+    phase_idx = ((mv_y & 1) << 1) | (mv_x & 1)
+    dx = mv_x >> 1
+    dy = mv_y >> 1
+    sad = 0
+    for i in range(size):
+        rr = r + dy + i
+        if rr < 0:
+            rr = 0
+        elif rr >= h:
+            rr = h - 1
+        for j in range(size):
+            cc = c + dx + j
+            if cc < 0:
+                cc = 0
+            elif cc >= w:
+                cc = w - 1
+            diff = np.int32(cur_blk[i, j]) - np.int32(planes[phase_idx, rr, cc])
+            sad += int(abs(diff))
+    return sad
+
+
+@njit
+def _refine_halfpel_8_core(
+    cur_blk: np.ndarray,
+    planes: np.ndarray,
+    r: int,
+    c: int,
+    size: int,
+    base_mv_x: int,
+    base_mv_y: int,
+    base_sad: int,
+    mvp_x: int,
+    mvp_y: int,
+    lam: float,
+) -> tuple[int, int, int, int]:
+    """Refine an integer-pixel MV by checking all 8 surrounding half-pel candidates."""
+    best_mv_x = base_mv_x
+    best_mv_y = base_mv_y
+    best_sad = base_sad
+    best_cost = compute_me_cost(base_sad, base_mv_x, base_mv_y, mvp_x, mvp_y, lam)
+    search_pts = 0
+
+    for oy in (-1, 0, 1):
+        for ox in (-1, 0, 1):
+            if ox == 0 and oy == 0:
+                continue
+            cand_mv_x = base_mv_x + ox
+            cand_mv_y = base_mv_y + oy
+            sad = _compute_sad_halfpel_clamped(cur_blk, planes, r, c, size, cand_mv_x, cand_mv_y)
+            cost = compute_me_cost(sad, cand_mv_x, cand_mv_y, mvp_x, mvp_y, lam)
+            search_pts += 1
+            if cost < best_cost:
+                best_cost = cost
+                best_mv_x = cand_mv_x
+                best_mv_y = cand_mv_y
+                best_sad = sad
+
+    return best_mv_x, best_mv_y, best_sad, search_pts
+
+
+@njit
 def _full_search_int_core(
     cur_blk: np.ndarray,
     planes: np.ndarray,
@@ -109,8 +181,9 @@ def full_search_block(
     search_range: int,
     mvp: tuple[int | np.integer, int | np.integer],
     lam: float,
+    use_halfpel: bool = False,
 ) -> tuple[np.int16, np.int16, int, int]:
-    """Exhaustive integer-pixel full search over [-search_range, +search_range].
+    """Exhaustive full search over [-search_range, +search_range] with optional half-pel refinement.
 
     Args:
         cur_blk: Current Luma block of shape (size, size), dtype uint8.
@@ -121,10 +194,13 @@ def full_search_block(
         search_range: Search window radius in integer pixels.
         mvp: Motion vector predictor (mvp_x, mvp_y) in half-pel units.
         lam: Lagrangian multiplier lambda_motion.
+        use_halfpel: If True, refine the best integer MV over 8 surrounding half-pel points.
 
     Returns:
         Tuple (mv_x, mv_y, sad, search_pts) where mv_x, mv_y are np.int16 in half-pel units.
     """
+    mvp_x = int(mvp[0])
+    mvp_y = int(mvp[1])
     mv_x, mv_y, sad, search_pts = _full_search_int_core(
         cur_blk,
         planes,
@@ -132,8 +208,23 @@ def full_search_block(
         c,
         size,
         search_range,
-        int(mvp[0]),
-        int(mvp[1]),
+        mvp_x,
+        mvp_y,
         lam,
     )
+    if use_halfpel:
+        mv_x, mv_y, sad, hp_pts = _refine_halfpel_8_core(
+            cur_blk,
+            planes,
+            r,
+            c,
+            size,
+            mv_x,
+            mv_y,
+            sad,
+            mvp_x,
+            mvp_y,
+            lam,
+        )
+        search_pts += hp_pts
     return np.int16(mv_x), np.int16(mv_y), sad, search_pts

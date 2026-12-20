@@ -110,3 +110,146 @@ def test_full_search_block_synthetic_shift() -> None:
     assert (mvx2, mvy2) == (4, -2)
     assert sad2 == 0
     assert pts2 == 9 * 9
+
+
+def test_full_search_block_halfpel_refinement() -> None:
+    rng = np.random.default_rng(123)
+    planes = np.zeros((4, 64, 64), dtype=np.uint8)
+    base_ref = rng.integers(0, 256, size=(64, 64), dtype=np.uint8)
+    planes[0] = base_ref
+    # Build slightly shifted/averaged half-pel planes so integer search lands near (14, -10)
+    planes[1] = ((base_ref.astype(np.int32) + np.roll(base_ref, -1, axis=1)) >> 1).astype(np.uint8)
+    planes[2] = ((base_ref.astype(np.int32) + np.roll(base_ref, -1, axis=0)) >> 1).astype(np.uint8)
+    planes[3] = (
+        (
+            base_ref.astype(np.int32)
+            + np.roll(base_ref, -1, axis=1)
+            + np.roll(base_ref, -1, axis=0)
+            + np.roll(np.roll(base_ref, -1, axis=1), -1, axis=0)
+            + 2
+        )
+        >> 2
+    ).astype(np.uint8)
+
+    # Target matches half-pel MV (15, -9): phase 3 (0.5, 0.5), integer shift (dx=7, dy=-5)
+    cur_blk = planes[3, 16 - 5 : 32 - 5, 16 + 7 : 32 + 7]
+    mv_x, mv_y, sad, search_pts = full_search_block(
+        cur_blk, planes, 16, 16, 16, 12, (0, 0), 0.5, use_halfpel=True
+    )
+    assert (mv_x, mv_y) == (15, -9)
+    assert isinstance(mv_x, np.int16)
+    assert isinstance(mv_y, np.int16)
+    assert sad == 0
+    assert search_pts == (25 * 25) + 8
+
+
+def test_choose_p_macroblock_mode_p16x16_mock(monkeypatch) -> None:
+    import types
+    import sys
+
+    from hvc.mode_decision import choose_p_macroblock_mode
+    from hvc.types import CodecConfig, MBMode, MacroblockData, ZIGZAG_4X4
+
+    inv_zigzag = np.argsort(ZIGZAG_4X4)
+    calls: list[tuple[str, tuple[int, ...], np.dtype, int, bool | None]] = []
+
+    def mock_forward_4x4_quant(
+        res_blocks: np.ndarray, qp: int, is_intra: bool
+    ) -> np.ndarray:
+        assert res_blocks.dtype == np.int16
+        assert res_blocks.ndim == 3 and res_blocks.shape[1:] == (4, 4)
+        assert is_intra is False
+        calls.append(("fwd", res_blocks.shape, res_blocks.dtype, qp, is_intra))
+        flat = res_blocks.reshape(res_blocks.shape[0], 16)
+        return flat[:, ZIGZAG_4X4].astype(np.int32)
+
+    def mock_inverse_4x4_dequant(q_zigzag: np.ndarray, qp: int) -> np.ndarray:
+        assert q_zigzag.dtype == np.int32
+        assert q_zigzag.ndim == 2 and q_zigzag.shape[1] == 16
+        calls.append(("inv", q_zigzag.shape, q_zigzag.dtype, qp, None))
+        unzigzag = q_zigzag[:, inv_zigzag]
+        return unzigzag.reshape(q_zigzag.shape[0], 4, 4).astype(np.int16)
+
+    fake_tq = types.ModuleType("hvc.transform_quant")
+    fake_tq.forward_4x4_quant = mock_forward_4x4_quant  # type: ignore[attr-defined]
+    fake_tq.inverse_4x4_dequant = mock_inverse_4x4_dequant  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "hvc.transform_quant", fake_tq)
+
+    rng = np.random.default_rng(7)
+    h, w = 64, 64
+    ref_y = rng.integers(0, 256, size=(h, w), dtype=np.uint8)
+    ref_planes = np.zeros((4, h, w), dtype=np.uint8)
+    for p in range(4):
+        ref_planes[p] = ref_y
+    ref_cb = rng.integers(0, 256, size=(h // 2, w // 2), dtype=np.uint8)
+    ref_cr = rng.integers(0, 256, size=(h // 2, w // 2), dtype=np.uint8)
+
+    cur_y = ref_y.copy()
+    cur_cb = ref_cb.copy()
+    cur_cr = ref_cr.copy()
+    # Put shifted block with tiny noise at MB (1, 1) -> (r=16, c=16)
+    cur_y[16:32, 16:32] = np.clip(
+        ref_y[16 - 2 : 32 - 2, 16 + 3 : 32 + 3].astype(np.int16) + 2, 0, 255
+    ).astype(np.uint8)
+    cur_cb[8:16, 8:16] = rng.integers(0, 256, size=(8, 8), dtype=np.uint8)
+    cur_cr[8:16, 8:16] = rng.integers(0, 256, size=(8, 8), dtype=np.uint8)
+
+    rec_y = np.zeros_like(cur_y)
+    rec_cb = np.zeros_like(cur_cb)
+    rec_cr = np.zeros_like(cur_cr)
+
+    mv_grid = np.zeros((h // 16, w // 16, 4, 2), dtype=np.int16)
+    # Left neighbor A for MB (1, 1) sub_idx=0 is MB (1, 0) sub_idx=1
+    mv_grid[1, 0, 1] = [2, -2]
+
+    cfg = CodecConfig(search_range=8, use_halfpel=False, qp=26)
+    mb = choose_p_macroblock_mode(
+        cur_y,
+        cur_cb,
+        cur_cr,
+        ref_planes,
+        ref_cb,
+        ref_cr,
+        rec_y,
+        rec_cb,
+        rec_cr,
+        mv_grid,
+        mb_r=1,
+        mb_c=1,
+        qp=26,
+        config=cfg,
+    )
+
+    assert isinstance(mb, MacroblockData)
+    assert mb.mb_r == 1 and mb.mb_c == 1
+    assert mb.mode == MBMode.P_16x16
+    assert mb.intra_modes_y == []
+    assert mb.intra_mode_c == 0
+    assert len(mb.mv_list) == 1
+    assert len(mb.mvd_list) == 1
+    assert mb.mv_list[0] == (6, -4)
+    # MVP from A=(2,-2), B=(0,0), C=(0,0) -> median is (0, 0)
+    assert mb.mvd_list[0] == (6, -4)
+
+    assert mb.q_y.shape == (16, 16) and mb.q_y.dtype == np.int32
+    assert mb.q_cb.shape == (4, 16) and mb.q_cb.dtype == np.int32
+    assert mb.q_cr.shape == (4, 16) and mb.q_cr.dtype == np.int32
+    assert mb.rec_y.shape == (16, 16) and mb.rec_y.dtype == np.uint8
+    assert mb.rec_cb.shape == (8, 8) and mb.rec_cb.dtype == np.uint8
+    assert mb.rec_cr.shape == (8, 8) and mb.rec_cr.dtype == np.uint8
+    assert mb.pred_y.shape == (16, 16) and mb.pred_y.dtype == np.uint8
+
+    # With lossless mock transform/quant, local reconstruction matches current MB exactly
+    assert np.array_equal(mb.rec_y, cur_y[16:32, 16:32])
+    assert np.array_equal(mb.rec_cb, cur_cb[8:16, 8:16])
+    assert np.array_equal(mb.rec_cr, cur_cr[8:16, 8:16])
+
+    # Confirm both forward and inverse were invoked for Y (16 blocks), Cb (4), Cr (4)
+    assert [c[0:2] for c in calls] == [
+        ("fwd", (16, 4, 4)),
+        ("fwd", (4, 4, 4)),
+        ("fwd", (4, 4, 4)),
+        ("inv", (16, 16)),
+        ("inv", (4, 16)),
+        ("inv", (4, 16)),
+    ]
