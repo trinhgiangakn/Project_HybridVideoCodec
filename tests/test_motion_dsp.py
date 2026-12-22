@@ -9,7 +9,13 @@ from hvc.motion_compensation import (
     compensate_luma_block,
     predict_mvp,
 )
-from hvc.motion_estimation import compute_me_cost, full_search_block, se_bits
+from hvc.motion_estimation import (
+    compute_me_cost,
+    diamond_search_block,
+    fft_phase_corr_block,
+    full_search_block,
+    se_bits,
+)
 
 
 def test_predict_mvp_causal_neighbors() -> None:
@@ -143,6 +149,83 @@ def test_full_search_block_halfpel_refinement() -> None:
     assert search_pts == (25 * 25) + 8
 
 
+def test_diamond_search_block_patterns_and_counts() -> None:
+    # Flat region with MVP=(0, 0): 1 (init) + 8 (LDSP) + 4 (SDSP) = 13 pts; +8 with half-pel = 21 pts
+    flat_planes = np.zeros((4, 64, 64), dtype=np.uint8)
+    flat_blk = np.zeros((16, 16), dtype=np.uint8)
+
+    mvx, mvy, sad, pts = diamond_search_block(
+        flat_blk, flat_planes, 16, 16, 16, 16, 0, 0, 1.0, False
+    )
+    assert (mvx, mvy) == (0, 0)
+    assert sad == 0
+    assert pts == 13
+
+    mvx_hp, mvy_hp, sad_hp, pts_hp = diamond_search_block(
+        flat_blk, flat_planes, 16, 16, 16, 16, 0, 0, 1.0, True
+    )
+    assert (mvx_hp, mvy_hp) == (0, 0)
+    assert sad_hp == 0
+    assert pts_hp == 21
+
+    # Flat region with MVP != (0, 0): prefers MVP with 2 (init: origin + MVP) + 8 + 4 = 14 pts
+    mvx_m, mvy_m, sad_m, pts_m = diamond_search_block(
+        flat_blk, flat_planes, 16, 16, 16, 16, 10, -8, 1.0, False
+    )
+    assert (mvx_m, mvy_m) == (10, -8)
+    assert sad_m == 0
+    assert pts_m == 14
+
+
+def test_diamond_search_block_smooth_shift_and_halfpel() -> None:
+    # Smooth unimodal surface so Diamond Search converges cleanly to the true minimum
+    yy, xx = np.mgrid[0:80, 0:80].astype(np.float64)
+    base = (
+        127.0
+        + 60.0 * np.sin(xx / 9.0) * np.cos(yy / 9.0)
+        + 40.0 * np.cos((xx - yy) / 11.0)
+    )
+    base_ref = np.clip(np.round(base), 0, 255).astype(np.uint8)
+    planes = np.zeros((4, 80, 80), dtype=np.uint8)
+    planes[0] = base_ref
+    planes[1] = ((base_ref.astype(np.int32) + np.roll(base_ref, -1, axis=1)) >> 1).astype(np.uint8)
+    planes[2] = ((base_ref.astype(np.int32) + np.roll(base_ref, -1, axis=0)) >> 1).astype(np.uint8)
+    planes[3] = (
+        (
+            base_ref.astype(np.int32)
+            + np.roll(base_ref, -1, axis=1)
+            + np.roll(base_ref, -1, axis=0)
+            + np.roll(np.roll(base_ref, -1, axis=1), -1, axis=0)
+            + 2
+        )
+        >> 2
+    ).astype(np.uint8)
+
+    # Integer shift (+5, -4) -> half-pel MV (+10, -8)
+    cur_int = planes[0, 24 - 4 : 40 - 4, 24 + 5 : 40 + 5]
+    mvx_ds, mvy_ds, sad_ds, pts_ds = diamond_search_block(
+        cur_int, planes, 24, 24, 16, 16, 0, 0, 0.5, False
+    )
+    mvx_fs, mvy_fs, sad_fs, pts_fs = full_search_block(
+        cur_int, planes, 24, 24, 16, 16, (0, 0), 0.5, use_halfpel=False
+    )
+    assert (mvx_ds, mvy_ds) == (mvx_fs, mvy_fs) == (10, -8)
+    assert sad_ds == sad_fs == 0
+    assert pts_ds < pts_fs / 10
+
+    # Half-pel shift (+5.5, -3.5) -> half-pel MV (+11, -7), phase 3 at (dx=5, dy=-4)
+    cur_hp = planes[3, 24 - 4 : 40 - 4, 24 + 5 : 40 + 5]
+    mvx_hp, mvy_hp, sad_hp, pts_hp = diamond_search_block(
+        cur_hp, planes, 24, 24, 16, 16, 8, -6, 0.5, True
+    )
+    assert (mvx_hp, mvy_hp) == (11, -7)
+    assert sad_hp == 0
+    assert pts_hp < (33 * 33 + 8) / 10
+
+    # Verify it is a real Numba @njit dispatcher
+    assert hasattr(diamond_search_block, "py_func")
+
+
 def test_choose_p_macroblock_mode_p16x16_mock(monkeypatch) -> None:
     import types
     import sys
@@ -253,3 +336,116 @@ def test_choose_p_macroblock_mode_p16x16_mock(monkeypatch) -> None:
         ("inv", (4, 16)),
         ("inv", (4, 16)),
     ]
+
+
+def test_fft_phase_corr_block_synthetic_shift_and_surface() -> None:
+    rng = np.random.default_rng(2026)
+    ref = rng.integers(0, 256, size=(80, 80), dtype=np.uint8)
+    planes = np.zeros((4, 80, 80), dtype=np.uint8)
+    planes[0] = ref
+
+    # Synthetic integer shift (+7, -5) -> half-pel MV (+14, -10)
+    cur_blk = ref[24 - 5 : 40 - 5, 24 + 7 : 40 + 7]
+
+    # Default return_surface=False -> 4-tuple
+    res4 = fft_phase_corr_block(
+        cur_blk, planes, 24, 24, 16, 16, (0, 0), 0.5, use_halfpel=False
+    )
+    assert len(res4) == 4
+    mv_x, mv_y, sad, pts = res4
+    assert (mv_x, mv_y) == (14, -10)
+    assert isinstance(mv_x, np.int16)
+    assert isinstance(mv_y, np.int16)
+    assert sad == 0
+    assert pts < 33 * 33
+
+    # return_surface=True -> 5-tuple with fftshift-centered corr_surface
+    mv_x2, mv_y2, sad2, pts2, corr_surface = fft_phase_corr_block(
+        cur_blk,
+        planes,
+        24,
+        24,
+        16,
+        16,
+        (0, 0),
+        0.5,
+        use_halfpel=False,
+        return_surface=True,
+    )
+    assert (mv_x2, mv_y2) == (14, -10)
+    assert sad2 == 0
+    assert pts2 == pts
+    expected_win = 16 + 2 * 16
+    assert corr_surface.shape == (expected_win, expected_win)
+    assert corr_surface.dtype == np.float64
+    assert np.all(np.isfinite(corr_surface))
+
+    # Peak on fftshift-centered surface sits at (center - dy, center - dx)
+    cy = cx = expected_win // 2
+    py, px = np.unravel_index(int(np.argmax(corr_surface)), corr_surface.shape)
+    assert (py, px) == (cy - (-5), cx - 7)
+
+
+def test_fft_phase_corr_block_halfpel_and_edge_cases() -> None:
+    rng = np.random.default_rng(99)
+    planes = np.zeros((4, 80, 80), dtype=np.uint8)
+    base_ref = rng.integers(0, 256, size=(80, 80), dtype=np.uint8)
+    planes[0] = base_ref
+    planes[1] = ((base_ref.astype(np.int32) + np.roll(base_ref, -1, axis=1)) >> 1).astype(np.uint8)
+    planes[2] = ((base_ref.astype(np.int32) + np.roll(base_ref, -1, axis=0)) >> 1).astype(np.uint8)
+    planes[3] = (
+        (
+            base_ref.astype(np.int32)
+            + np.roll(base_ref, -1, axis=1)
+            + np.roll(base_ref, -1, axis=0)
+            + np.roll(np.roll(base_ref, -1, axis=1), -1, axis=0)
+            + 2
+        )
+        >> 2
+    ).astype(np.uint8)
+
+    # Half-pel shift (+6.5, -4.5) -> phase 3 at (dx=6, dy=-5), half-pel MV (+13, -9)
+    cur_hp = planes[3, 24 - 5 : 40 - 5, 24 + 6 : 40 + 6]
+    mv_x, mv_y, sad, pts = fft_phase_corr_block(
+        cur_hp, planes, 24, 24, 16, 16, (0, 0), 0.5, use_halfpel=True
+    )
+    assert (mv_x, mv_y) == (13, -9)
+    assert sad == 0
+    assert pts < 33 * 33
+
+    # Flat region: no NaN / division-by-zero, prefers MVP
+    flat_planes = np.full((4, 48, 48), 128, dtype=np.uint8)
+    flat_blk = np.full((16, 16), 128, dtype=np.uint8)
+    mv_xf, mv_yf, sad_f, _pts_f, surf_f = fft_phase_corr_block(
+        flat_blk,
+        flat_planes,
+        16,
+        16,
+        16,
+        8,
+        (4, -2),
+        1.0,
+        use_halfpel=False,
+        return_surface=True,
+    )
+    assert (mv_xf, mv_yf) == (4, -2)
+    assert sad_f == 0
+    assert np.all(np.isfinite(surf_f))
+
+    # Top-left boundary clamping works cleanly
+    edge_blk = planes[0, 0:16, 0:16]
+    mv_xe, mv_ye, sad_e, _pts_e, surf_e = fft_phase_corr_block(
+        edge_blk,
+        planes,
+        0,
+        0,
+        16,
+        12,
+        (0, 0),
+        0.5,
+        use_halfpel=False,
+        return_surface=True,
+    )
+    assert (mv_xe, mv_ye) == (0, 0)
+    assert sad_e == 0
+    assert np.all(np.isfinite(surf_e))
