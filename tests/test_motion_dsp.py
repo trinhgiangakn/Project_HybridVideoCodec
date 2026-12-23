@@ -226,12 +226,12 @@ def test_diamond_search_block_smooth_shift_and_halfpel() -> None:
     assert hasattr(diamond_search_block, "py_func")
 
 
-def test_choose_p_macroblock_mode_p16x16_mock(monkeypatch) -> None:
-    import types
+def _install_mock_spatial_modules(monkeypatch, *, intra_const: int = 0):
+    """Install lightweight mock hvc.transform_quant and hvc.intra modules."""
     import sys
+    import types
 
-    from hvc.mode_decision import choose_p_macroblock_mode
-    from hvc.types import CodecConfig, MBMode, MacroblockData, ZIGZAG_4X4
+    from hvc.types import ZIGZAG_4X4
 
     inv_zigzag = np.argsort(ZIGZAG_4X4)
     calls: list[tuple[str, tuple[int, ...], np.dtype, int, bool | None]] = []
@@ -241,7 +241,7 @@ def test_choose_p_macroblock_mode_p16x16_mock(monkeypatch) -> None:
     ) -> np.ndarray:
         assert res_blocks.dtype == np.int16
         assert res_blocks.ndim == 3 and res_blocks.shape[1:] == (4, 4)
-        assert is_intra is False
+        assert isinstance(is_intra, bool)
         calls.append(("fwd", res_blocks.shape, res_blocks.dtype, qp, is_intra))
         flat = res_blocks.reshape(res_blocks.shape[0], 16)
         return flat[:, ZIGZAG_4X4].astype(np.int32)
@@ -253,10 +253,96 @@ def test_choose_p_macroblock_mode_p16x16_mock(monkeypatch) -> None:
         unzigzag = q_zigzag[:, inv_zigzag]
         return unzigzag.reshape(q_zigzag.shape[0], 4, 4).astype(np.int16)
 
+    def mock_predict_intra_block(
+        rec_plane: np.ndarray, r: int, c: int, size: int, mode: int
+    ) -> np.ndarray:
+        if mode == 0 and r > 0:  # Vertical
+            return np.repeat(rec_plane[r - 1 : r, c : c + size], size, axis=0).astype(
+                np.uint8
+            )
+        if mode == 1 and c > 0:  # Horizontal
+            return np.repeat(rec_plane[r : r + size, c - 1 : c], size, axis=1).astype(
+                np.uint8
+            )
+        if mode == 2:  # DC
+            vals = []
+            if r > 0:
+                vals.append(rec_plane[r - 1, c : c + size].astype(np.int32))
+            if c > 0:
+                vals.append(rec_plane[r : r + size, c - 1].astype(np.int32))
+            dc = int(np.mean(np.concatenate(vals))) if vals else intra_const or 128
+            return np.full((size, size), dc, dtype=np.uint8)
+        return np.full((size, size), intra_const or 128, dtype=np.uint8)
+
+    def mock_select_best_intra_mode(
+        cur_blk: np.ndarray, rec_plane: np.ndarray, r: int, c: int, size: int
+    ) -> tuple[int, np.ndarray, int]:
+        best_mode = 0
+        best_sad = 1 << 30
+        best_pred = np.full((size, size), 128, dtype=np.uint8)
+        cur_i16 = cur_blk.astype(np.int16)
+        for m in range(4):
+            p = mock_predict_intra_block(rec_plane, r, c, size, m)
+            sad = int(np.sum(np.abs(cur_i16 - p.astype(np.int16))))
+            if sad < best_sad:
+                best_sad = sad
+                best_mode = m
+                best_pred = p
+        return best_mode, best_pred, best_sad
+
     fake_tq = types.ModuleType("hvc.transform_quant")
     fake_tq.forward_4x4_quant = mock_forward_4x4_quant  # type: ignore[attr-defined]
     fake_tq.inverse_4x4_dequant = mock_inverse_4x4_dequant  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "hvc.transform_quant", fake_tq)
+
+    fake_intra = types.ModuleType("hvc.intra")
+    fake_intra.predict_intra_block = mock_predict_intra_block  # type: ignore[attr-defined]
+    fake_intra.select_best_intra_mode = mock_select_best_intra_mode  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "hvc.intra", fake_intra)
+    return calls
+
+
+def test_detect_scene_change() -> None:
+    from hvc.mode_decision import detect_scene_change
+
+    rng = np.random.default_rng(101)
+    frame_a = rng.integers(0, 80, size=(64, 64), dtype=np.uint8)
+
+    # Identical frame -> False
+    assert detect_scene_change(frame_a, frame_a) is False
+
+    # Small brightness shift (MAD < 28) -> False
+    frame_small = np.clip(frame_a.astype(np.int16) + 5, 0, 255).astype(np.uint8)
+    assert detect_scene_change(frame_small, frame_a) is False
+
+    # High MAD (>= 28) but identical histogram (shuffled pixels -> corr == 1.0) -> False
+    frame_shuffled = frame_a.ravel().copy()
+    rng.shuffle(frame_shuffled)
+    frame_shuffled = frame_shuffled.reshape(frame_a.shape)
+    assert np.mean(np.abs(frame_shuffled.astype(np.int16) - frame_a.astype(np.int16))) >= 20.0
+    # Construct guaranteed MAD >= 28 with exact same histogram using two distinct halves
+    stripes_a = np.zeros((64, 64), dtype=np.uint8)
+    stripes_a[:, :32] = 20
+    stripes_a[:, 32:] = 220
+    stripes_b = np.fliplr(stripes_a)
+    assert np.mean(np.abs(stripes_a.astype(np.int16) - stripes_b.astype(np.int16))) == 200.0
+    assert detect_scene_change(stripes_b, stripes_a) is False
+
+    # True scene cut: bright texture with completely different histogram (MAD >= 28 and corr < 0.65)
+    frame_cut = rng.integers(180, 256, size=(64, 64), dtype=np.uint8)
+    assert detect_scene_change(frame_cut, frame_a) is True
+
+    # Flat black to flat white scene cut -> True
+    black = np.zeros((32, 32), dtype=np.uint8)
+    white = np.full((32, 32), 255, dtype=np.uint8)
+    assert detect_scene_change(white, black) is True
+
+
+def test_choose_p_macroblock_mode_p16x16_mock(monkeypatch) -> None:
+    from hvc.mode_decision import choose_p_macroblock_mode
+    from hvc.types import CodecConfig, MBMode, MacroblockData
+
+    _install_mock_spatial_modules(monkeypatch)
 
     rng = np.random.default_rng(7)
     h, w = 64, 64
@@ -285,7 +371,7 @@ def test_choose_p_macroblock_mode_p16x16_mock(monkeypatch) -> None:
     # Left neighbor A for MB (1, 1) sub_idx=0 is MB (1, 0) sub_idx=1
     mv_grid[1, 0, 1] = [2, -2]
 
-    cfg = CodecConfig(search_range=8, use_halfpel=False, qp=26)
+    cfg = CodecConfig(me_algo="full", search_range=8, use_halfpel=False, qp=26)
     mb = choose_p_macroblock_mode(
         cur_y,
         cur_cb,
@@ -314,6 +400,10 @@ def test_choose_p_macroblock_mode_p16x16_mock(monkeypatch) -> None:
     # MVP from A=(2,-2), B=(0,0), C=(0,0) -> median is (0, 0)
     assert mb.mvd_list[0] == (6, -4)
 
+    # All 4 mv_grid slots filled uniformly with winning MV for Median MVP
+    assert np.all(mv_grid[1, 1, :, 0] == 6)
+    assert np.all(mv_grid[1, 1, :, 1] == -4)
+
     assert mb.q_y.shape == (16, 16) and mb.q_y.dtype == np.int32
     assert mb.q_cb.shape == (4, 16) and mb.q_cb.dtype == np.int32
     assert mb.q_cr.shape == (4, 16) and mb.q_cr.dtype == np.int32
@@ -327,15 +417,166 @@ def test_choose_p_macroblock_mode_p16x16_mock(monkeypatch) -> None:
     assert np.array_equal(mb.rec_cb, cur_cb[8:16, 8:16])
     assert np.array_equal(mb.rec_cr, cur_cr[8:16, 8:16])
 
-    # Confirm both forward and inverse were invoked for Y (16 blocks), Cb (4), Cr (4)
-    assert [c[0:2] for c in calls] == [
-        ("fwd", (16, 4, 4)),
-        ("fwd", (4, 4, 4)),
-        ("fwd", (4, 4, 4)),
-        ("inv", (16, 16)),
-        ("inv", (4, 16)),
-        ("inv", (4, 16)),
-    ]
+
+def test_choose_p_macroblock_mode_all_rdo_candidates(monkeypatch) -> None:
+    from hvc.mode_decision import (
+        _compute_lambda_mode,
+        _estimate_rle_block_bits,
+        _ue_bits,
+        choose_p_macroblock_mode,
+    )
+    from hvc.types import CodecConfig, MBMode, SUB_8X8_OFFSETS
+
+    # Verify Lagrangian lambda(QP) formula and bit estimators
+    assert np.isclose(_compute_lambda_mode(12), 0.85)
+    assert np.isclose(_compute_lambda_mode(15), 1.70)
+    assert _ue_bits(0) == 1 and _ue_bits(1) == 3 and _ue_bits(3) == 5
+    assert _estimate_rle_block_bits(np.zeros(16, dtype=np.int32)) == 1
+    nz_blk = np.zeros(16, dtype=np.int32)
+    nz_blk[0] = 3
+    nz_blk[4] = -1
+    assert _estimate_rle_block_bits(nz_blk) > 1
+
+    _install_mock_spatial_modules(monkeypatch)
+
+    rng = np.random.default_rng(2027)
+    h, w = 64, 64
+    ref_y = rng.integers(0, 256, size=(h, w), dtype=np.uint8)
+    ref_planes = np.broadcast_to(ref_y, (4, h, w)).copy()
+    ref_cb = rng.integers(0, 256, size=(h // 2, w // 2), dtype=np.uint8)
+    ref_cr = rng.integers(0, 256, size=(h // 2, w // 2), dtype=np.uint8)
+    rec_y = np.zeros_like(ref_y)
+    rec_cb = np.zeros_like(ref_cb)
+    rec_cr = np.zeros_like(ref_cr)
+
+    # 1. P_SKIP: current MB matches MVP=(4, -2) exactly (zero residual)
+    mv_grid_skip = np.zeros((h // 16, w // 16, 4, 2), dtype=np.int16)
+    mv_grid_skip[1, 0, 1] = [4, -2]  # A
+    mv_grid_skip[0, 1, 2] = [4, -2]  # B
+    mv_grid_skip[0, 2, 2] = [4, -2]  # C
+    cur_y_skip = ref_y.copy()
+    cur_cb_skip = ref_cb.copy()
+    cur_cr_skip = ref_cr.copy()
+    # MVP=(4, -2) -> luma (dx=2, dy=-1), chroma (dx=1, dy=-0.5)
+    from hvc.motion_compensation import compensate_chroma_block
+
+    cur_y_skip[16:32, 16:32] = ref_y[15:31, 18:34]
+    cur_cb_skip[8:16, 8:16] = compensate_chroma_block(ref_cb, 8, 8, 8, 4, -2)
+    cur_cr_skip[8:16, 8:16] = compensate_chroma_block(ref_cr, 8, 8, 8, 4, -2)
+
+    cfg_full = CodecConfig(me_algo="full", search_range=8, use_halfpel=False, qp=26)
+    mb_skip = choose_p_macroblock_mode(
+        cur_y_skip,
+        cur_cb_skip,
+        cur_cr_skip,
+        ref_planes,
+        ref_cb,
+        ref_cr,
+        rec_y,
+        rec_cb,
+        rec_cr,
+        mv_grid_skip,
+        1,
+        1,
+        26,
+        cfg_full,
+    )
+    assert mb_skip.mode == MBMode.P_SKIP
+    assert mb_skip.mvd_list == []
+    assert mb_skip.mv_list == [(4, -2)]
+    assert not np.any(mb_skip.q_y) and not np.any(mb_skip.q_cb) and not np.any(mb_skip.q_cr)
+    assert np.all(mv_grid_skip[1, 1, :, 0] == 4)
+    assert np.all(mv_grid_skip[1, 1, :, 1] == -2)
+
+    # 2. P_8x8: four quadrants copied from distinct large shifts
+    cur_y_8x8 = ref_y.copy()
+    shifts = [(2, -2), (-3, 2), (4, 3), (-2, -3)]
+    for (ro, co), (dx, dy) in zip(SUB_8X8_OFFSETS, shifts):
+        cur_y_8x8[16 + ro : 16 + ro + 8, 16 + co : 16 + co + 8] = ref_y[
+            16 + ro + dy : 16 + ro + dy + 8,
+            16 + co + dx : 16 + co + dx + 8,
+        ]
+    mv_grid_8x8 = np.zeros((h // 16, w // 16, 4, 2), dtype=np.int16)
+    mb_8x8 = choose_p_macroblock_mode(
+        cur_y_8x8,
+        ref_cb,
+        ref_cr,
+        ref_planes,
+        ref_cb,
+        ref_cr,
+        rec_y,
+        rec_cb,
+        rec_cr,
+        mv_grid_8x8,
+        1,
+        1,
+        26,
+        cfg_full,
+    )
+    assert mb_8x8.mode == MBMode.P_8x8
+    assert len(mb_8x8.mv_list) == 4 and len(mb_8x8.mvd_list) == 4
+    expected_mvs = [(dx * 2, dy * 2) for dx, dy in shifts]
+    assert mb_8x8.mv_list == expected_mvs
+    for sub_idx, (ex, ey) in enumerate(expected_mvs):
+        assert tuple(mv_grid_8x8[1, 1, sub_idx]) == (ex, ey)
+
+    # With enable_subblock_8x8=False, P_8x8 must not be selected
+    cfg_no8 = CodecConfig(
+        me_algo="full", search_range=8, use_halfpel=False, qp=26, enable_subblock_8x8=False
+    )
+    mv_grid_no8 = np.zeros((h // 16, w // 16, 4, 2), dtype=np.int16)
+    mb_no8 = choose_p_macroblock_mode(
+        cur_y_8x8,
+        ref_cb,
+        ref_cr,
+        ref_planes,
+        ref_cb,
+        ref_cr,
+        rec_y,
+        rec_cb,
+        rec_cr,
+        mv_grid_no8,
+        1,
+        1,
+        26,
+        cfg_no8,
+    )
+    assert mb_no8.mode != MBMode.P_8x8
+
+    # 3. P_INTRA: unrelated random reference, exact match to causal top row (Vertical mode 0)
+    rec_y_intra = np.full((h, w), 200, dtype=np.uint8)
+    rec_cb_intra = np.full((h // 2, w // 2), 100, dtype=np.uint8)
+    rec_cr_intra = np.full((h // 2, w // 2), 150, dtype=np.uint8)
+    cur_y_intra = ref_y.copy()
+    cur_cb_intra = ref_cb.copy()
+    cur_cr_intra = ref_cr.copy()
+    cur_y_intra[16:32, 16:32] = 200
+    cur_cb_intra[8:16, 8:16] = 100
+    cur_cr_intra[8:16, 8:16] = 150
+    ref_noise = rng.integers(0, 120, size=(h, w), dtype=np.uint8)
+    ref_noise_planes = np.broadcast_to(ref_noise, (4, h, w)).copy()
+    mv_grid_intra = np.full((h // 16, w // 16, 4, 2), 7, dtype=np.int16)
+
+    mb_intra = choose_p_macroblock_mode(
+        cur_y_intra,
+        cur_cb_intra,
+        cur_cr_intra,
+        ref_noise_planes,
+        ref_cb,
+        ref_cr,
+        rec_y_intra,
+        rec_cb_intra,
+        rec_cr_intra,
+        mv_grid_intra,
+        1,
+        1,
+        26,
+        cfg_full,
+    )
+    assert mb_intra.mode == MBMode.P_INTRA
+    assert len(mb_intra.intra_modes_y) == 1
+    assert mb_intra.mv_list == [] and mb_intra.mvd_list == []
+    assert np.all(mv_grid_intra[1, 1] == 0)
 
 
 def test_fft_phase_corr_block_synthetic_shift_and_surface() -> None:
