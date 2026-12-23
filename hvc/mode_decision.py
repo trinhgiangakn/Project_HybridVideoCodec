@@ -611,7 +611,7 @@ def choose_p_macroblock_mode(
             mb_r=mb_r,
             mb_c=mb_c,
             mode=MBMode.P_INTRA,
-            intra_modes_y=[int(intra_mode_y)],
+            intra_modes_y=[intra_mode_y],
             intra_mode_c=intra_mode_c,
             mvd_list=[],
             mv_list=[],

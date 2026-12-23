@@ -690,3 +690,153 @@ def test_fft_phase_corr_block_halfpel_and_edge_cases() -> None:
     assert (mv_xe, mv_ye) == (0, 0)
     assert sad_e == 0
     assert np.all(np.isfinite(surf_e))
+
+
+def test_rate_control_gop_budget_and_vbv_update() -> None:
+    from hvc.rate_control import RateController
+    from hvc.types import CodecConfig
+
+    cfg = CodecConfig(gop_size=15, qp=26, rate_control="cbr", target_bitrate_kbps=400.0, fps=30.0)
+    rc = RateController.from_config(cfg)
+
+    expected_avg_bits = (400.0 * 1000.0) / 30.0
+    expected_gop_bits = expected_avg_bits * 15
+    assert np.isclose(rc.avg_frame_bits, expected_avg_bits)
+    assert np.isclose(rc.gop_bit_budget, expected_gop_bits)
+
+    # I-frame budget is 3.5x P-frame budget and sums exactly to B_GOP
+    t_i = rc.get_target_bits("I")
+    t_p = rc.get_target_bits("P")
+    assert np.isclose(t_i / t_p, 3.5)
+    assert np.isclose(t_i + 14 * t_p, expected_gop_bits)
+    assert rc.get_qp("I") == 26
+    assert rc.get_qp("P") == 26
+
+    # Update after an I-frame using exact bytes -> verify VBV d_t and MAD_t tracking
+    i_bytes = int(round(t_i / 8.0))
+    rc.update_bytes(i_bytes, frame_type="I", mad=12.0)
+    assert np.isclose(rc.vbv_fullness, i_bytes * 8.0 - expected_avg_bits)
+    assert np.isclose(rc.last_mad, 12.0)
+    assert np.isclose(rc.mad_ema, 12.0)
+    assert rc.frames_coded == 1
+    assert rc.gop_frames_coded == 1
+
+    # Update after a P-frame -> VBV accumulates and MAD_ema updates smoothly
+    p_bytes = int(round(t_p / 8.0))
+    prev_vbv = rc.vbv_fullness
+    rc.update_bytes(p_bytes, frame_type="P", mad=20.0)
+    assert np.isclose(rc.vbv_fullness, prev_vbv + p_bytes * 8.0 - expected_avg_bits)
+    assert np.isclose(rc.last_mad, 20.0)
+    assert 12.0 < rc.mad_ema < 20.0
+    assert rc.frames_coded == 2
+
+    # GOP rollover via reset_gop keeps VBV intact; full reset clears everything
+    rc.reset_gop()
+    assert rc.gop_frames_coded == 0
+    assert np.isclose(rc.gop_bits_remaining, expected_gop_bits)
+    assert rc.frames_coded == 2
+
+    rc.reset()
+    assert rc.current_qp == 26
+    assert rc.vbv_fullness == 0.0
+    assert rc.frames_coded == 0
+    assert rc.total_bits_used == 0.0
+
+
+def test_rate_control_qp_delta_and_clamping() -> None:
+    from hvc.rate_control import RateController
+
+    # Initial QP clamped into [6, 48]
+    rc_low = RateController(initial_qp=2)
+    assert rc_low.current_qp == 6
+    rc_high = RateController(initial_qp=51)
+    assert rc_high.current_qp == 48
+
+    # Massive overshoot: delta_QP never exceeds +4, QP never exceeds 48
+    rc_up = RateController(target_bitrate_kbps=300.0, fps=30.0, gop_size=15, initial_qp=20)
+    prev_qp = rc_up.current_qp
+    for _ in range(15):
+        next_qp = rc_up.update(bits_used=rc_up.target_p_bits * 100.0, frame_type="P", mad=30.0)
+        assert 0 <= next_qp - prev_qp <= 4
+        assert 6 <= next_qp <= 48
+        prev_qp = next_qp
+    assert rc_up.current_qp == 48
+
+    # Massive undershoot: delta_QP never drops below -4, QP never drops below 6
+    rc_dn = RateController(target_bitrate_kbps=300.0, fps=30.0, gop_size=15, initial_qp=40)
+    prev_qp = rc_dn.current_qp
+    for _ in range(15):
+        next_qp = rc_dn.update(bits_used=rc_dn.target_p_bits * 0.01, frame_type="P", mad=2.0)
+        assert -4 <= next_qp - prev_qp <= 0
+        assert 6 <= next_qp <= 48
+        prev_qp = next_qp
+    assert rc_dn.current_qp == 6
+
+
+def test_rate_control_qp_convergence_simulation() -> None:
+    from hvc.rate_control import RateController
+
+    target_kbps = 400.0
+    fps = 30.0
+    gop_size = 15
+    num_frames = 60
+    eq_qp = 30.0
+
+    # Calibrate synthetic R-Q plant so that at eq_qp with constant MAD=10,
+    # 1 I-frame (3.5x) + 14 P-frames hit target_bitrate_kbps exactly.
+    avg_bits = (target_kbps * 1000.0) / fps
+    p_base_bits = (avg_bits * gop_size) / (3.5 + (gop_size - 1))
+    mad_const = 10.0
+
+    def simulate_bits(qp: int, frame_type: str, mad: float) -> float:
+        type_scale = 3.5 if frame_type == "I" else 1.0
+        return p_base_bits * type_scale * (mad / mad_const) * (2.0 ** ((eq_qp - qp) / 6.0))
+
+    # Converge from both too-low (16) and too-high (42) starting QP
+    for start_qp in (16, 42):
+        rc = RateController(
+            target_bitrate_kbps=target_kbps,
+            fps=fps,
+            gop_size=gop_size,
+            initial_qp=start_qp,
+        )
+        qp_history: list[int] = []
+        for idx in range(num_frames):
+            frame_type = "I" if idx % gop_size == 0 else "P"
+            qp_used = rc.get_qp(frame_type)
+            if qp_history:
+                assert abs(qp_used - qp_history[-1]) <= 4
+            assert 6 <= qp_used <= 48
+            qp_history.append(qp_used)
+
+            bits = simulate_bits(qp_used, frame_type, mad_const)
+            rc.update(bits_used=bits, frame_type=frame_type, mad=mad_const)
+
+        # Average bitrate stays well within +/-15% gate
+        bitrate_err = abs(rc.average_bitrate_kbps - target_kbps) / target_kbps
+        assert bitrate_err <= 0.15, f"start_qp={start_qp}, err={bitrate_err:.3f}, avg={rc.average_bitrate_kbps:.1f}"
+
+        # Final GOP QP converges tightly around equilibrium eq_qp=30
+        tail_mean_qp = float(np.mean(qp_history[-15:]))
+        assert abs(tail_mean_qp - eq_qp) <= 2.0, f"start_qp={start_qp}, tail_mean_qp={tail_mean_qp:.2f}"
+
+    # Complexity spike (MAD doubles mid-stream): QP moves upward smoothly
+    rc_spike = RateController(
+        target_bitrate_kbps=target_kbps,
+        fps=fps,
+        gop_size=gop_size,
+        initial_qp=30,
+    )
+    for idx in range(45):
+        frame_type = "I" if idx % gop_size == 0 else "P"
+        mad = 10.0 if idx < 15 else 20.0
+        qp_used = rc_spike.get_qp(frame_type)
+        prev = qp_used
+        bits = simulate_bits(qp_used, frame_type, mad)
+        nxt = rc_spike.update(bits_used=bits, frame_type=frame_type, mad=mad)
+        assert abs(nxt - prev) <= 4
+        assert 6 <= nxt <= 48
+
+    # At 2x MAD, equilibrium QP rises by ~6 (from 30 -> ~36)
+    assert rc_spike.current_qp >= 34
+    assert abs(rc_spike.average_bitrate_kbps - target_kbps) / target_kbps <= 0.15
