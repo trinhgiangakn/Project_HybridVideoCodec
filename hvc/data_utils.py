@@ -65,7 +65,17 @@ def resize_frame_for_codec(
 
 
 def _parse_y4m_header(header_line: bytes) -> tuple[int, int, float]:
-    """Phân tích dòng header chuẩn YUV4MPEG2 để lấy chiều rộng, chiều cao và fps."""
+    """Phân tích dòng header chuẩn YUV4MPEG2 để lấy chiều rộng, chiều cao và fps.
+
+    Args:
+        header_line: Dòng byte đầu tiên của tệp ``.y4m``.
+
+    Returns:
+        Bộ ba ``(width, height, fps)``.
+
+    Raises:
+        ValueError: Nếu thiếu header ``YUV4MPEG2``, sai kích thước hoặc khác định dạng 4:2:0.
+    """
     tokens = header_line.decode("ascii").strip().split()
     if not tokens or tokens[0] != "YUV4MPEG2":
         raise ValueError("Tệp không có header chuẩn YUV4MPEG2.")
@@ -108,6 +118,9 @@ def read_y4m_frames(
 
     Returns:
         Bộ ``(frames_rgb, fps)``, trong đó mỗi phần tử có shape ``(H, W, 3)`` kiểu ``uint8``.
+
+    Raises:
+        ValueError: Nếu header sai chuẩn hoặc dấu ``FRAME`` trong tệp không hợp lệ.
     """
     file_path = Path(path)
     frames: list[np.ndarray] = []
@@ -225,7 +238,15 @@ def _read_with_cv2(
     file_path: Path,
     max_frames: Optional[int],
 ) -> tuple[list[np.ndarray], float]:
-    """Đọc các khung hình RGB từ container video bằng OpenCV."""
+    """Đọc các khung hình RGB từ container video bằng OpenCV.
+
+    Args:
+        file_path: Đường dẫn tới tệp video container.
+        max_frames: Số khung hình tối đa cần đọc (``None`` để đọc toàn bộ).
+
+    Returns:
+        Bộ ``(frames_rgb, fps)``; trả ``([], 0.0)`` nếu OpenCV không mở được tệp.
+    """
     cap = cv2.VideoCapture(str(file_path))
     if not cap.isOpened():
         return [], 0.0
@@ -337,7 +358,18 @@ def download_cif_sequence(
 
 
 def _resolve_video_source(source: str | Path, data_dir: str | Path = "data") -> Path:
-    """Tìm đường dẫn thực tế từ đường dẫn trực tiếp hoặc tên chuỗi chuẩn trong thư mục data."""
+    """Tìm đường dẫn thực tế từ đường dẫn trực tiếp hoặc tên chuỗi chuẩn trong thư mục data.
+
+    Args:
+        source: Đường dẫn tệp trực tiếp hoặc tên chuỗi ngắn (ví dụ ``"foreman"``).
+        data_dir: Thư mục tìm kiếm mặc định khi ``source`` không tồn tại trực tiếp.
+
+    Returns:
+        Đường dẫn ``Path`` tới tệp video tồn tại trên đĩa.
+
+    Raises:
+        FileNotFoundError: Nếu không tìm thấy tệp phù hợp ở cả đường dẫn trực tiếp lẫn ``data_dir``.
+    """
     candidate = Path(source)
     if candidate.exists():
         return candidate
@@ -419,6 +451,9 @@ def generate_synthetic_video(
 
     Returns:
         Danh sách ``num_frames`` mảng RGB ``(height, width, 3)`` kiểu ``uint8``.
+
+    Raises:
+        ValueError: Nếu ``num_frames``, ``height`` hoặc ``width`` không dương.
     """
     if num_frames <= 0 or height <= 0 or width <= 0:
         raise ValueError("num_frames, height và width phải là số nguyên dương.")

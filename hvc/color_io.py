@@ -54,7 +54,15 @@ def _downsample_2x2_box(plane: np.ndarray) -> np.ndarray:
 
 
 def _upsample_1d_2x_bilinear(arr: np.ndarray, axis: int) -> np.ndarray:
-    """Nội suy tuyến tính gấp đôi kích thước dọc theo một trục, khớp tâm bộ lọc hộp 2x2."""
+    """Nội suy tuyến tính gấp đôi kích thước dọc theo một trục, khớp tâm bộ lọc hộp 2x2.
+
+    Args:
+        arr: Mảng 2D kiểu ``float32`` cần phóng to.
+        axis: Trục nội suy (``0`` theo chiều dọc, ``1`` theo chiều ngang).
+
+    Returns:
+        Mảng ``float32`` đã nhân đôi kích thước dọc theo trục ``axis``.
+    """
     n = arr.shape[axis]
     out_shape = list(arr.shape)
     out_shape[axis] = n * 2
