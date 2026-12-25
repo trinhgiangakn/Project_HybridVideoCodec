@@ -387,24 +387,24 @@ def plot_bd_summary(
     if has_bd_psnr:
         p1 = ax2.bar(x - w / 2, bd_psnr_y, w, color=_PALETTE["y_bar"], edgecolor="#1E3A8A", lw=0.7, label="BD-PSNR (Y)")
         p2 = ax2.bar(x + w / 2, bd_psnr_yuv, w, color=_PALETTE["yuv_bar"], edgecolor="#0C4A6E", lw=0.7, label="BD-PSNR (YUV)")
-        avg_p = float(np.mean(bd_psnr_y)) if bd_psnr_y else 0.0
-        ax2.axhline(avg_p, color="#1D4ED8", linestyle="--", lw=1.4, label=f"Avg Y: {avg_p:+.2f} dB")
+        valid_py = [float(s["bd_psnr_y_db"]) for s in sequences if s.get("bd_psnr_y_db") is not None]
+        avg_p = float(np.mean(valid_py)) if valid_py else 0.0
+        ax2.axhline(avg_p, color="#1D4ED8", linestyle="--", lw=1.4, label=f"Avg Y (n={len(valid_py)}): {avg_p:+.2f} dB")
         ax2.axhline(0, color="#334155", lw=1.0)
         ax2.set_xticks(x, names)
         ax2.set_ylabel("BD-PSNR (dB)  [dương = tốt hơn]")
         ax2.set_title("BD-PSNR Gain vs MJPEG Baseline")
         ax2.legend(fontsize=8.5)
-        for bars in (p1, p2):
-            for bar in bars:
-                val = bar.get_height()
-                ax2.text(
-                    bar.get_x() + bar.get_width() / 2,
-                    val + 0.08,
-                    f"{val:+.2f}",
-                    ha="center",
-                    va="bottom",
-                    fontsize=8,
-                )
+        for i, bar in enumerate(p1):
+            raw_v = sequences[i].get("bd_psnr_y_db")
+            label = f"{float(raw_v):+.2f}" if raw_v is not None else "N/A"
+            y_pos = bar.get_height() + 0.12 if raw_v is not None else 0.18
+            ax2.text(bar.get_x() + bar.get_width() / 2, y_pos, label, ha="center", va="bottom", fontsize=8)
+        for i, bar in enumerate(p2):
+            raw_v = sequences[i].get("bd_psnr_yuv_db")
+            label = f"{float(raw_v):+.2f}" if raw_v is not None else "N/A"
+            y_pos = bar.get_height() + 0.12 if raw_v is not None else 0.18
+            ax2.text(bar.get_x() + bar.get_width() / 2, y_pos, label, ha="center", va="bottom", fontsize=8)
     else:
         # Show average PSNR-Y of Hybrid vs MJPEG at each sequence's lowest bitrate comparison
         hyb_avg = [float(np.mean([p["psnr_y"] for p in s.get("hybrid_points", [])])) for s in sequences]
@@ -507,10 +507,13 @@ def _load_or_measure_me(
         data = json.loads(me_json.read_text(encoding="utf-8"))
         return data["algorithms"], str(data.get("subtitle", ""))
 
-    # Prefer real foreman CIF if present; otherwise generate synthetic 12-frame CIF sequence
-    foreman = _PROJECT_ROOT / "data" / "foreman_cif.yuv"
-    if foreman.exists():
-        frames = load_video_frames(foreman, max_frames=max_frames)
+    # Prefer real foreman CIF (.y4m or .yuv) if present; otherwise generate synthetic 12-frame CIF sequence
+    foreman = next(
+        (p for p in (_PROJECT_ROOT / "data" / "foreman_cif.y4m", _PROJECT_ROOT / "data" / "foreman_cif.yuv") if p.exists()),
+        None,
+    )
+    if foreman is not None:
+        frames, _fps = load_video_frames(foreman, max_frames=max_frames)
         subtitle = f"Foreman CIF ({frames[0].shape[1]}×{frames[0].shape[0]}, {len(frames)} frames, QP={qp}, R={search_range})"
     else:
         frames = generate_synthetic_video(num_frames=max_frames, height=288, width=352)

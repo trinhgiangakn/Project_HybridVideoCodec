@@ -89,6 +89,8 @@ def _load_file(path: str, max_frames: int) -> list[np.ndarray]:
         frames = load_video_frames(path, max_frames=max_frames)
     except TypeError:
         frames = load_video_frames(path)
+    if isinstance(frames, tuple) and len(frames) == 2 and isinstance(frames[0], (list, tuple)):
+        frames = frames[0]
     return [np.ascontiguousarray(f[..., :3], dtype=np.uint8) for f in list(frames)[:max_frames]]
 
 
@@ -160,9 +162,10 @@ def run_mjpeg(frames, quality):
 
         data, rec, stats = encode_mjpeg(frames, quality)
         label = "MJPEG tạm (OpenCV JPEG)"
-    else:  # TV1: theo Bảng 3 đầu vào là chuỗi y, cb, cr và quality — sửa dòng này nếu chữ ký khác
+    else:  # TV1: encode_mjpeg(frames_ycbcr, quality, orig_shape)
+        h, w = frames[0].shape[:2]
         ycc = [DEPS.rgb_to_ycbcr420(f) for f in frames]
-        data, rec, stats = mod.encode_mjpeg([c[0] for c in ycc], [c[1] for c in ycc], [c[2] for c in ycc], quality)
+        data, rec, stats = mod.encode_mjpeg(ycc, quality, orig_shape=(h, w))
         label = "MJPEG Lab 8 (TV1)"
     h, w = frames[0].shape[:2]
     rec = [np.asarray(r)[:h, :w, :3].astype(np.uint8) for r in rec]
