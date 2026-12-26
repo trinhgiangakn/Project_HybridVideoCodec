@@ -317,7 +317,7 @@ class HybridVideoEncoder:
         self._table_fmt = TABLE_FORMAT_COMPACT if flags & FLAG_COMPACT_HUFFMAN else TABLE_FORMAT_PLAN
         self._remap = bool(flags & FLAG_PMODE_REMAP)
 
-        rc = DEPS.RateController(cfg) if cfg.rate_control == "cbr" else None
+        rc = DEPS.RateController.from_config(cfg) if cfg.rate_control == "cbr" else None
         self.recon_frames = []
         self.stats = {"frames": [], "tv2_rec_mismatch_mbs": 0, "tv2_mvd_mismatch_mbs": 0}
         chunks: list[bytes] = []
@@ -337,7 +337,7 @@ class HybridVideoEncoder:
                 ftype, scene_cut = "I", True
             else:
                 ftype = "P"
-            qp = int(np.clip(rc.next_qp(ftype) if rc else cfg.qp, 0, 51))
+            qp = int(np.clip(rc.get_qp(ftype) if rc else cfg.qp, 0, 51))
             tf = time.perf_counter()
             chunk, info, ref, fstats = self._encode_frame(idx, ftype, qp, y, cb, cr, ref, orig_h, orig_w)
             fstats.update(scene_cut=scene_cut, seconds=time.perf_counter() - tf)
@@ -348,7 +348,7 @@ class HybridVideoEncoder:
             since_i = 1 if ftype == "I" else since_i + 1
             prev_y = y
             if rc:
-                rc.update(ftype, len(chunk), fstats["mad"])
+                rc.update_bytes(bytes_used=len(chunk), frame_type=ftype, mad=fstats["mad"])
             if progress:
                 progress(idx + 1, len(frames))
 
