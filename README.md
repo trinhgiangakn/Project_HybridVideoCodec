@@ -1,8 +1,8 @@
 # Project HybridVideoCodec (H.264-lite Zero-Drift DSP)
 
-Hệ thống mã hóa và giải mã video lai không gian – thời gian (**Hybrid H.264-lite Video Codec**) được tự cài đặt từ nguyên lý toán học bằng Python (**NumPy**, **SciPy**, **Numba JIT**), đi kèm định dạng nhị phân thực **`.dvid`**, mô hình đối chứng **MJPEG Baseline 3 kênh màu**, giao diện tương tác **Streamlit Video DSP Studio** và bộ **85 bài kiểm thử tự động `pytest`**.
+Hệ thống mã hóa và giải mã video lai (**Hybrid H.264-lite Video Codec**) được tự cài đặt từ nguyên lý toán học bằng Python (**NumPy**, **SciPy**, **Numba JIT**), đi kèm định dạng nhị phân thực **`.dvid`**, mô hình đối chứng **MJPEG Baseline 3 kênh màu**, giao diện tương tác **Streamlit Video DSP Studio** và bộ **85 bài kiểm thử tự động `pytest`**.
 
-> Đồ án cuối kỳ môn **Lập trình DSP** — Khoa Điện tử Viễn thông, Trường Đại học Công nghệ (UET), ĐHQGHN.
+> Project cuối kỳ môn **Lập trình DSP** — Khoa Điện tử Viễn thông, Trường Đại học Công nghệ (UET), ĐHQGHN.
 
 ---
 
