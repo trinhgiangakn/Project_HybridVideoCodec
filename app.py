@@ -6,19 +6,17 @@ Chạy:  streamlit run app.py   (từ thư mục Project_HybridVideoCodec/)
   Tab 2  Frame-by-Frame DSP Inspector  trường MV, bản đồ mode MB, dự đoán/phần dư, trước/sau Deblocking
   Tab 3  Rate–Distortion & Ablation    bitrate từng frame, đường R–D so với MJPEG, BD-Rate, so sánh ME
 
-Chuỗi CIF chuẩn (*.yuv, *.y4m, *.mp4) đặt trong thư mục data/. Kết quả benchmark của TV1
-(nếu có) đặt tại results/benchmark.json theo định dạng mô tả trong README_TV3.md.
+Chuỗi CIF chuẩn (*.yuv, *.y4m, *.mp4) đặt trong thư mục data/. Kết quả benchmark
+(nếu có) đặt tại results/benchmark_results.json (xuất từ ``python -m hvc.benchmark``).
 """
 from __future__ import annotations
 
 import glob
-import importlib
 import io
 import json
 import os
 import tempfile
 import time
-import warnings
 from dataclasses import replace
 
 import cv2
@@ -33,13 +31,15 @@ from matplotlib.colors import LinearSegmentedColormap, ListedColormap  # noqa: E
 from matplotlib.patches import Patch  # noqa: E402
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter  # noqa: E402
 
-with warnings.catch_warnings():
-    warnings.simplefilter("ignore")
-    from hvc.codec import DEPS, STUBBED_MODULES, HybridVideoDecoder, HybridVideoEncoder  # noqa: E402
+from hvc.codec import DEPS, HybridVideoDecoder, HybridVideoEncoder  # noqa: E402
+from hvc.data_utils import load_video_frames  # noqa: E402
+from hvc.metrics import compute_bd_rate, compute_bd_rate_and_bd_psnr  # noqa: E402
+from hvc.mjpeg_baseline import encode_mjpeg  # noqa: E402
 from hvc.types import CodecConfig, MBMode  # noqa: E402
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(ROOT, "data")
+BENCHMARK_RESULTS_JSON = os.path.join(ROOT, "results", "benchmark_results.json")
 BENCHMARK_JSON = os.path.join(ROOT, "results", "benchmark.json")
 SYNTH = "__synthetic__"
 
@@ -55,13 +55,6 @@ DIVERGING = LinearSegmentedColormap.from_list("res", ["#1757ac", "#84b9f3", "#ef
 # =============================================================================
 # Tiện ích dữ liệu
 # =============================================================================
-def _try_import(name):
-    try:
-        return importlib.import_module(name)
-    except ModuleNotFoundError:
-        return None
-
-
 def list_data_files() -> list[str]:
     files = []
     for ext in ("*.yuv", "*.y4m", "*.mp4", "*.mov", "*.avi", "*.mkv"):
@@ -80,18 +73,8 @@ def _fit16(frames: list[np.ndarray], max_h: int = 480) -> list[np.ndarray]:
 
 
 def _load_file(path: str, max_frames: int) -> list[np.ndarray]:
-    mod = _try_import("hvc.data_utils")
-    if not hasattr(mod, "load_video_frames"):
-        from hvc._dev_stubs import load_video_frames
-    else:
-        load_video_frames = mod.load_video_frames
-    try:  # TV1: chữ ký chưa chốt trong bản kế hoạch, thử (path, max_frames=) trước
-        frames = load_video_frames(path, max_frames=max_frames)
-    except TypeError:
-        frames = load_video_frames(path)
-    if isinstance(frames, tuple) and len(frames) == 2 and isinstance(frames[0], (list, tuple)):
-        frames = frames[0]
-    return [np.ascontiguousarray(f[..., :3], dtype=np.uint8) for f in list(frames)[:max_frames]]
+    frames, _fps = load_video_frames(path, max_frames=max_frames)
+    return [np.ascontiguousarray(f[..., :3], dtype=np.uint8) for f in frames[:max_frames]]
 
 
 @st.cache_data(show_spinner=False)
@@ -112,24 +95,52 @@ def load_source(key: str, max_frames: int, upload_bytes: bytes | None = None) ->
 
 
 def frames_to_mp4(frames: list[np.ndarray], fps: float) -> bytes:
-    """Mã hóa lại bằng H.264 chỉ để trình duyệt phát được (số liệu đo trên frame gốc, không qua bước này)."""
-    import av
-
+    """Mã hóa lại bằng H.264/MP4 chỉ để trình duyệt phát được (số liệu đo trên frame gốc)."""
     h, w = frames[0].shape[:2]
     h2, w2 = h - h % 2, w - w % 2
-    buf = io.BytesIO()
-    with av.open(buf, mode="w", format="mp4") as box:
-        stream = box.add_stream("libx264", rate=max(1, int(round(fps))))
-        cc = stream.codec_context
-        cc.width, cc.height, cc.pix_fmt = w2, h2, "yuv420p"
-        cc.options = {"crf": "16", "preset": "veryfast"}
-        for f in frames:
-            vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(f[:h2, :w2]), format="rgb24")
-            for pkt in stream.encode(vf):
+    try:
+        import av
+
+        buf = io.BytesIO()
+        with av.open(buf, mode="w", format="mp4") as box:
+            stream = box.add_stream("libx264", rate=max(1, int(round(fps))))
+            cc = stream.codec_context
+            cc.width, cc.height, cc.pix_fmt = w2, h2, "yuv420p"
+            cc.options = {"crf": "16", "preset": "veryfast"}
+            for f in frames:
+                vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(f[:h2, :w2]), format="rgb24")
+                for pkt in stream.encode(vf):
+                    box.mux(pkt)
+            for pkt in stream.encode():
                 box.mux(pkt)
-        for pkt in stream.encode():
-            box.mux(pkt)
-    return buf.getvalue()
+        return buf.getvalue()
+    except ImportError:
+        # Dự phòng bằng OpenCV VideoWriter khi môi trường chưa cài PyAV.
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+            tmp_path = tf.name
+        try:
+            writer = None
+            for fourcc_name in ("avc1", "mp4v"):
+                cand = cv2.VideoWriter(
+                    tmp_path,
+                    cv2.VideoWriter_fourcc(*fourcc_name),
+                    max(1.0, float(fps)),
+                    (w2, h2),
+                )
+                if cand.isOpened():
+                    writer = cand
+                    break
+                cand.release()
+            if writer is None:
+                raise RuntimeError("Không thể khởi tạo bộ ghi MP4 (thiếu cả PyAV và OpenCV codec).")
+            for f in frames:
+                writer.write(cv2.cvtColor(np.ascontiguousarray(f[:h2, :w2]), cv2.COLOR_RGB2BGR))
+            writer.release()
+            with open(tmp_path, "rb") as fh:
+                return fh.read()
+        finally:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
 
 
 def y_plane(rgb: np.ndarray) -> np.ndarray:
@@ -155,29 +166,20 @@ def quality_of(orig, rec):
 
 
 def run_mjpeg(frames, quality):
-    mod = _try_import("hvc.mjpeg_baseline")
     t0 = time.perf_counter()
-    if not hasattr(mod, "encode_mjpeg"):
-        from hvc._dev_stubs import encode_mjpeg
-
-        data, rec, stats = encode_mjpeg(frames, quality)
-        label = "MJPEG tạm (OpenCV JPEG)"
-    else:  # TV1: encode_mjpeg(frames_ycbcr, quality, orig_shape)
-        h, w = frames[0].shape[:2]
-        ycc = [DEPS.rgb_to_ycbcr420(f) for f in frames]
-        data, rec, stats = mod.encode_mjpeg(ycc, quality, orig_shape=(h, w))
-        label = "MJPEG Lab 8 (TV1)"
     h, w = frames[0].shape[:2]
+    ycc = [DEPS.rgb_to_ycbcr420(f) for f in frames]
+    data, rec, _stats = encode_mjpeg(ycc, quality=quality, orig_shape=(h, w))
     rec = [np.asarray(r)[:h, :w, :3].astype(np.uint8) for r in rec]
-    return data, rec, label, time.perf_counter() - t0
+    return data, rec, "MJPEG Baseline (3 kênh)", time.perf_counter() - t0
 
 
 def bd_metrics(r_anchor, p_anchor, r_test, p_test):
-    mod = _try_import("hvc.metrics")
-    fn = getattr(mod, "compute_bd_rate_and_bd_psnr", None) if mod else None
-    if fn is None:
-        from hvc._dev_stubs import compute_bd_rate_and_bd_psnr as fn
-    return fn(r_anchor, p_anchor, r_test, p_test)
+    """Trả ``(bd_rate_pct, bd_psnr_db)``; nếu thiếu chồng lấn bitrate vẫn cố tính BD-Rate."""
+    try:
+        return compute_bd_rate_and_bd_psnr(r_anchor, p_anchor, r_test, p_test)
+    except ValueError:
+        return compute_bd_rate(r_anchor, p_anchor, r_test, p_test), None
 
 
 def run_codec(frames, cfg: CodecConfig, profile: str, progress=None, debug=True) -> dict:
@@ -353,9 +355,6 @@ def fig_rd(points, metric, ylabel):
 # =============================================================================
 st.set_page_config(page_title="Hybrid Video DSP Studio", layout="wide")
 st.title("Hybrid H.264-lite Video DSP Studio")
-if STUBBED_MODULES:
-    st.caption("Đang dùng hàm tạm (hvc/_dev_stubs.py) cho: " + ", ".join(STUBBED_MODULES)
-               + ". Kết quả sẽ thay đổi khi TV1/TV2 merge module thật.")
 ss = st.session_state
 tab1, tab2, tab3 = st.tabs(["1 · Codec Studio & Playback", "2 · Frame-by-Frame DSP Inspector",
                             "3 · Rate–Distortion & Ablation Lab"])
@@ -539,7 +538,11 @@ with tab3:
                                       [p["kbps"] for p in hy], [p["psnr"] for p in hy])
                 m1, m2 = st.columns(2)
                 m1.metric("BD-Rate (Hybrid so với MJPEG)", f"{bdr:+.1f} %", help="Âm = tiết kiệm bit ở cùng PSNR")
-                m2.metric("BD-PSNR", f"{bdp:+.2f} dB", help="Dương = chất lượng cao hơn ở cùng bitrate")
+                m2.metric(
+                    "BD-PSNR",
+                    f"{bdp:+.2f} dB" if bdp is not None else "N/A",
+                    help="Dương = chất lượng cao hơn ở cùng bitrate (N/A nếu bitrate không chồng lấn)",
+                )
             except Exception as e:  # dải PSNR không chồng lấn
                 st.warning(f"Không tính được BD-Rate: {e}")
             a, b = st.columns(2)
@@ -573,17 +576,46 @@ with tab3:
             st.dataframe(pd.DataFrame(ss.ablation).round(3), hide_index=True)
             st.caption("Số điểm kiểm tra SAD (search_pts) của từng thuật toán lấy từ benchmark của TV1/TV2 bên dưới.")
 
-        st.subheader("Kết quả benchmark 4 chuỗi CIF (TV1)")
+        st.subheader("Kết quả benchmark 4 chuỗi CIF")
         bench = None
-        if os.path.exists(BENCHMARK_JSON):
-            with open(BENCHMARK_JSON, encoding="utf-8") as f:
-                bench = json.load(f)
-        up = st.file_uploader("Hoặc tải lên benchmark.json", type=["json"], key="bench")
+        for json_cand in (BENCHMARK_RESULTS_JSON, BENCHMARK_JSON):
+            if os.path.exists(json_cand):
+                with open(json_cand, encoding="utf-8") as f:
+                    bench = json.load(f)
+                break
+        up = st.file_uploader("Hoặc tải lên benchmark_results.json", type=["json"], key="bench")
         if up is not None:
             bench = json.load(up)
         if bench is None:
-            st.caption("Chưa có results/benchmark.json.")
-        elif isinstance(bench, dict) and "sequences" in bench:
+            st.caption("Chưa có results/benchmark_results.json.")
+        elif isinstance(bench, dict) and isinstance(bench.get("sequences"), list):
+            table = []
+            for d in bench["sequences"]:
+                row = {
+                    "Chuỗi": d.get("sequence", ""),
+                    "BD-Rate Y (%)": round(d["bd_rate_y_pct"], 2) if d.get("bd_rate_y_pct") is not None else "N/A",
+                    "BD-PSNR Y (dB)": round(d["bd_psnr_y_db"], 3) if d.get("bd_psnr_y_db") is not None else "N/A",
+                    "BD-Rate YUV (%)": round(d["bd_rate_yuv_pct"], 2) if d.get("bd_rate_yuv_pct") is not None else "N/A",
+                    "BD-PSNR YUV (dB)": round(d["bd_psnr_yuv_db"], 3) if d.get("bd_psnr_yuv_db") is not None else "N/A",
+                }
+                table.append(row)
+            st.dataframe(pd.DataFrame(table), hide_index=True)
+            seq_names = [d.get("sequence", f"seq_{i}") for i, d in enumerate(bench["sequences"])]
+            if seq_names:
+                chosen = st.selectbox("Xem đường cong R–D của chuỗi benchmark", seq_names, key="bench_seq")
+                d_sel = bench["sequences"][seq_names.index(chosen)]
+                rd_pts = []
+                for p in d_sel.get("hybrid_points", []):
+                    rd_pts.append({"codec": "Hybrid .dvid", "kbps": p["bitrate_kbps"], "psnr": p["psnr_y"], "ssim": p["ssim_y"]})
+                for p in d_sel.get("mjpeg_points", []):
+                    rd_pts.append({"codec": "MJPEG", "kbps": p["bitrate_kbps"], "psnr": p["psnr_y"], "ssim": p["ssim_y"]})
+                if rd_pts:
+                    ca, cb = st.columns(2)
+                    with ca:
+                        st.pyplot(fig_rd(rd_pts, "psnr", "PSNR-Y (dB)"), clear_figure=True)
+                    with cb:
+                        st.pyplot(fig_rd(rd_pts, "ssim", "SSIM-Y"), clear_figure=True)
+        elif isinstance(bench, dict) and isinstance(bench.get("sequences"), dict):
             table = []
             for seq, d in bench["sequences"].items():
                 hy, jp = d.get("hybrid", []), d.get("mjpeg", [])
@@ -591,7 +623,10 @@ with tab3:
                 if len(hy) >= 4 and len(jp) >= 4:
                     bdr, bdp = bd_metrics([p["kbps"] for p in jp], [p["psnr"] for p in jp],
                                           [p["kbps"] for p in hy], [p["psnr"] for p in hy])
-                    row.update({"BD-Rate (%)": round(bdr, 2), "BD-PSNR (dB)": round(bdp, 3)})
+                    row.update({
+                        "BD-Rate (%)": round(bdr, 2),
+                        "BD-PSNR (dB)": round(bdp, 3) if bdp is not None else "N/A",
+                    })
                 for k in ("search_pts", "fps"):
                     if k in d:
                         row[k] = json.dumps(d[k], ensure_ascii=False)

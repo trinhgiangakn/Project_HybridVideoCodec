@@ -221,6 +221,58 @@ def _prepare_rd_curve(
     return r_arr[order], p_arr[order]
 
 
+def compute_bd_rate(
+    rates_ref: Sequence[float],
+    psnrs_ref: Sequence[float],
+    rates_test: Sequence[float],
+    psnrs_test: Sequence[float],
+) -> float:
+    """Tính chỉ số Bjøntegaard Delta Rate (BD-Rate, %) trên khoảng PSNR chồng lấn.
+
+    Sử dụng nội suy spline khối đơn điệu (PCHIP) cho hàm ``log10(bitrate) = f(PSNR)``.
+    Khác với :func:`compute_bd_rate_and_bd_psnr`, hàm này không yêu cầu khoảng bitrate
+    giữa hai bộ mã hóa phải chồng lấn nhau.
+
+    Args:
+        rates_ref: Chuỗi bitrate (kbps) của bộ mã hóa tham chiếu (ví dụ MJPEG).
+        psnrs_ref: Chuỗi PSNR (dB) tương ứng của bộ mã hóa tham chiếu.
+        rates_test: Chuỗi bitrate (kbps) của bộ mã hóa cần đánh giá (ví dụ Hybrid).
+        psnrs_test: Chuỗi PSNR (dB) tương ứng của bộ mã hóa cần đánh giá.
+
+    Returns:
+        Phần trăm thay đổi bitrate tại cùng PSNR (âm nghĩa là tiết kiệm bit).
+
+    Raises:
+        ValueError: Nếu dữ liệu không đủ 4 điểm, PSNR không phân biệt hoàn toàn hoặc không chồng lấn.
+    """
+    r_ref, p_ref = _prepare_rd_curve(rates_ref, psnrs_ref, label="ref")
+    r_test, p_test = _prepare_rd_curve(rates_test, psnrs_test, label="test")
+
+    log_r_ref = np.log10(r_ref)
+    log_r_test = np.log10(r_test)
+
+    # Sắp lại theo PSNR để dựng hàm ngược log10(bitrate) = f(PSNR) cho BD-Rate.
+    order_p_ref = np.argsort(p_ref)
+    order_p_test = np.argsort(p_test)
+    p_ref_s, log_r_ref_s = p_ref[order_p_ref], log_r_ref[order_p_ref]
+    p_test_s, log_r_test_s = p_test[order_p_test], log_r_test[order_p_test]
+
+    if np.any(np.diff(p_ref_s) <= 0.0) or np.any(np.diff(p_test_s) <= 0.0):
+        raise ValueError("Các điểm PSNR trong mỗi đường cong phải phân biệt hoàn toàn để tính BD-Rate.")
+
+    min_p = max(float(p_ref_s[0]), float(p_test_s[0]))
+    max_p = min(float(p_ref_s[-1]), float(p_test_s[-1]))
+    if max_p <= min_p:
+        raise ValueError("Hai đường cong R--D không có khoảng PSNR chồng lấn.")
+
+    pchip_rate_ref = PchipInterpolator(p_ref_s, log_r_ref_s)
+    pchip_rate_test = PchipInterpolator(p_test_s, log_r_test_s)
+    int_rate_ref = float(pchip_rate_ref.integrate(min_p, max_p))
+    int_rate_test = float(pchip_rate_test.integrate(min_p, max_p))
+    avg_log_rate_diff = (int_rate_test - int_rate_ref) / (max_p - min_p)
+    return float((10.0 ** avg_log_rate_diff - 1.0) * 100.0)
+
+
 def compute_bd_rate_and_bd_psnr(
     rates_ref: Sequence[float],
     psnrs_ref: Sequence[float],
@@ -267,25 +319,5 @@ def compute_bd_rate_and_bd_psnr(
     int_psnr_test = float(pchip_psnr_test.integrate(min_log_r, max_log_r))
     bd_psnr_db = (int_psnr_test - int_psnr_ref) / (max_log_r - min_log_r)
 
-    # Sắp lại theo PSNR để dựng hàm ngược log10(bitrate) = f(PSNR) cho BD-Rate.
-    order_p_ref = np.argsort(p_ref)
-    order_p_test = np.argsort(p_test)
-    p_ref_s, log_r_ref_s = p_ref[order_p_ref], log_r_ref[order_p_ref]
-    p_test_s, log_r_test_s = p_test[order_p_test], log_r_test[order_p_test]
-
-    if np.any(np.diff(p_ref_s) <= 0.0) or np.any(np.diff(p_test_s) <= 0.0):
-        raise ValueError("Các điểm PSNR trong mỗi đường cong phải phân biệt hoàn toàn để tính BD-Rate.")
-
-    min_p = max(float(p_ref_s[0]), float(p_test_s[0]))
-    max_p = min(float(p_ref_s[-1]), float(p_test_s[-1]))
-    if max_p <= min_p:
-        raise ValueError("Hai đường cong R--D không có khoảng PSNR chồng lấn.")
-
-    pchip_rate_ref = PchipInterpolator(p_ref_s, log_r_ref_s)
-    pchip_rate_test = PchipInterpolator(p_test_s, log_r_test_s)
-    int_rate_ref = float(pchip_rate_ref.integrate(min_p, max_p))
-    int_rate_test = float(pchip_rate_test.integrate(min_p, max_p))
-    avg_log_rate_diff = (int_rate_test - int_rate_ref) / (max_p - min_p)
-    bd_rate_pct = float((10.0 ** avg_log_rate_diff - 1.0) * 100.0)
-
+    bd_rate_pct = compute_bd_rate(r_ref, p_ref, r_test, p_test)
     return bd_rate_pct, bd_psnr_db

@@ -144,25 +144,29 @@ def _y_psnr(orig_rgb, rec_rgb):
 
 
 def test_rd_beats_mjpeg_bd_rate(test_sequence):
-    """Ở cùng PSNR, .dvid phải tốn ít bit hơn MJPEG (BD-Rate < 0).
-
-    Ghi chú cho TV1: đang dùng MJPEG tạm (JPEG của OpenCV) và BD-Rate tạm trong hvc/_dev_stubs.py.
-    Khi có hvc/mjpeg_baseline.py và hvc/metrics.py thì thay 2 dòng import bên dưới.
-    """
-    from hvc._dev_stubs import compute_bd_rate_and_bd_psnr, encode_mjpeg
+    """Ở cùng PSNR, .dvid phải tốn ít bit hơn MJPEG (BD-Rate < 0)."""
+    from hvc.color_io import rgb_to_ycbcr420
+    from hvc.metrics import compute_bd_rate, compute_bd_rate_and_bd_psnr
+    from hvc.mjpeg_baseline import encode_mjpeg
 
     n, fps = len(test_sequence), BASE.fps
+    h, w = test_sequence[0].shape[:2]
+    ycc = [rgb_to_ycbcr420(f) for f in test_sequence]
     hyb_rate, hyb_psnr, jpg_rate, jpg_psnr = [], [], [], []
     for qp in (20, 26, 32, 38):
         _, _, data, _, _, rgb = _roundtrip(test_sequence, replace(BASE, qp=qp))
         hyb_rate.append(len(data) * 8 * fps / n / 1000)
         hyb_psnr.append(np.mean([_y_psnr(o, r) for o, r in zip(test_sequence, rgb)]))
-    for q in (30, 50, 70, 90):
-        data, rec, _ = encode_mjpeg(test_sequence, q)
+    for q in (15, 35, 60, 85):
+        data, rec, _ = encode_mjpeg(ycc, quality=q, orig_shape=(h, w))
         jpg_rate.append(len(data) * 8 * fps / n / 1000)
         jpg_psnr.append(np.mean([_y_psnr(o, r) for o, r in zip(test_sequence, rec)]))
-    bd_rate, bd_psnr = compute_bd_rate_and_bd_psnr(jpg_rate, jpg_psnr, hyb_rate, hyb_psnr)
-    assert bd_rate < 0 and bd_psnr > 0, f"BD-Rate {bd_rate:.1f}%, BD-PSNR {bd_psnr:.2f} dB"
+    try:
+        bd_rate, bd_psnr = compute_bd_rate_and_bd_psnr(jpg_rate, jpg_psnr, hyb_rate, hyb_psnr)
+        assert bd_rate < 0 and bd_psnr > 0, f"BD-Rate {bd_rate:.1f}%, BD-PSNR {bd_psnr:.2f} dB"
+    except ValueError:
+        bd_rate = compute_bd_rate(jpg_rate, jpg_psnr, hyb_rate, hyb_psnr)
+        assert bd_rate < 0, f"BD-Rate {bd_rate:.1f}%"
 
 
 @pytest.mark.skipif("rate_control" in STUBBED_MODULES, reason="Cần hvc/rate_control.py thật của TV2")

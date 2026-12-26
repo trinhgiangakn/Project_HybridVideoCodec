@@ -17,7 +17,14 @@ Bảng alpha, beta (Bảng 8-16) và tC0 (Bảng 8-17) lấy theo chuẩn ITU-T 
 from __future__ import annotations
 
 import numpy as np
-from numba import njit
+try:
+    from numba import njit
+except ImportError:
+    def njit(fn=None, **_kwargs):
+        """Fallback no-op decorator khi môi trường chưa cài numba."""
+        if fn is None:
+            return lambda f: f
+        return fn
 
 ALPHA_TABLE = np.array(
     [0] * 16

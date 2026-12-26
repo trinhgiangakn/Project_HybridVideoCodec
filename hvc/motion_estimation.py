@@ -6,7 +6,14 @@ from functools import lru_cache
 from typing import overload, Literal
 
 import numpy as np
-from numba import njit
+try:
+    from numba import njit
+except ImportError:
+    def njit(fn=None, **_kwargs):
+        """Fallback no-op decorator khi môi trường chưa cài numba."""
+        if fn is None:
+            return lambda f: f
+        return fn
 
 
 @njit

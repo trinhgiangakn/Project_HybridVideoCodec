@@ -19,6 +19,7 @@ from hvc.data_utils import (
     load_video_frames,
 )
 from hvc.metrics import (
+    compute_bd_rate,
     compute_bd_rate_and_bd_psnr,
     compute_bitrate_kbps,
     compute_psnr,
@@ -453,27 +454,34 @@ def _compute_bd_summary(
 
     bd_rate_y: Optional[float] = None
     bd_psnr_y: Optional[float] = None
+    psnrs_ref_y = [pt.psnr_y for pt in mjpeg_points]
+    psnrs_test_y = [pt.psnr_y for pt in hybrid_points]
     try:
         bd_rate_y, bd_psnr_y = compute_bd_rate_and_bd_psnr(
-            rates_ref,
-            [pt.psnr_y for pt in mjpeg_points],
-            rates_test,
-            [pt.psnr_y for pt in hybrid_points],
+            rates_ref, psnrs_ref_y, rates_test, psnrs_test_y
         )
     except ValueError as exc:
         notes.append(f"Kênh Y: {exc}")
+        # Nếu chỉ thiếu chồng lấn bitrate nhưng còn chồng lấn PSNR, vẫn tính BD-Rate chính xác.
+        try:
+            bd_rate_y = compute_bd_rate(rates_ref, psnrs_ref_y, rates_test, psnrs_test_y)
+        except ValueError:
+            pass
 
     bd_rate_yuv: Optional[float] = None
     bd_psnr_yuv: Optional[float] = None
+    psnrs_ref_yuv = [pt.psnr_yuv for pt in mjpeg_points]
+    psnrs_test_yuv = [pt.psnr_yuv for pt in hybrid_points]
     try:
         bd_rate_yuv, bd_psnr_yuv = compute_bd_rate_and_bd_psnr(
-            rates_ref,
-            [pt.psnr_yuv for pt in mjpeg_points],
-            rates_test,
-            [pt.psnr_yuv for pt in hybrid_points],
+            rates_ref, psnrs_ref_yuv, rates_test, psnrs_test_yuv
         )
     except ValueError as exc:
         notes.append(f"YUV: {exc}")
+        try:
+            bd_rate_yuv = compute_bd_rate(rates_ref, psnrs_ref_yuv, rates_test, psnrs_test_yuv)
+        except ValueError:
+            pass
 
     return bd_rate_y, bd_psnr_y, bd_rate_yuv, bd_psnr_yuv, " | ".join(notes)
 

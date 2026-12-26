@@ -10,8 +10,99 @@ from hvc.types import MBMode
 
 # =============================================================================
 # [TV1] Integer 4x4 DCT/IDCT (QP = 0 sai số <= 1), đơn điệu theo QP, Causal Intra
-#        -> TV1 bổ sung các test của mình vào khu vực này.
 # =============================================================================
+def test_color_io_bt601_roundtrip_and_odd_padding():
+    from hvc.color_io import rgb_to_ycbcr420, ycbcr420_to_rgb
+    from hvc.metrics import compute_psnr
+
+    h, w = 73, 99
+    yy, xx = np.mgrid[0:h, 0:w]
+    rgb = np.stack(
+        (
+            np.clip(xx * 2, 0, 255),
+            np.clip(yy * 3, 0, 255),
+            np.clip((xx + yy) * 1.5, 0, 255),
+        ),
+        axis=-1,
+    ).astype(np.uint8)
+    y, cb, cr = rgb_to_ycbcr420(rgb)
+    assert y.shape == (80, 112) and y.dtype == np.uint8
+    assert cb.shape == (40, 56) and cr.shape == (40, 56)
+    rec = ycbcr420_to_rgb(y, cb, cr, orig_h=h, orig_w=w)
+    assert rec.shape == (h, w, 3) and rec.dtype == np.uint8
+    assert compute_psnr(rgb, rec) > 38.0
+
+
+@pytest.mark.parametrize("is_intra", [True, False])
+def test_integer_4x4_dct_idct_qp0_max_error_le_1(is_intra):
+    from hvc.transform_quant import forward_4x4_quant, inverse_4x4_dequant
+
+    rng = np.random.default_rng(42)
+    res = rng.integers(-255, 256, size=(64, 4, 4), dtype=np.int16)
+    q = forward_4x4_quant(res, qp=0, is_intra=is_intra)
+    rec = inverse_4x4_dequant(q, qp=0)
+    assert q.shape == (64, 16) and q.dtype == np.int32
+    assert rec.shape == (64, 4, 4) and rec.dtype == np.int16
+    assert int(np.max(np.abs(rec.astype(np.int32) - res.astype(np.int32)))) <= 1
+
+
+def test_quantization_monotonic_distortion_across_qp():
+    from hvc.transform_quant import forward_4x4_quant, inverse_4x4_dequant
+
+    rng = np.random.default_rng(7)
+    res = rng.integers(-120, 121, size=(64, 4, 4), dtype=np.int16)
+    prev_mse = -1.0
+    prev_nnz = 64 * 16 + 1
+    for qp in (0, 12, 24, 36, 48):
+        q = forward_4x4_quant(res, qp=qp, is_intra=True)
+        rec = inverse_4x4_dequant(q, qp=qp)
+        mse = float(np.mean((res.astype(np.float64) - rec.astype(np.float64)) ** 2))
+        nnz = int(np.count_nonzero(q))
+        assert mse >= prev_mse
+        assert nnz <= prev_nnz
+        prev_mse = mse
+        prev_nnz = nnz
+
+
+@pytest.mark.parametrize("size", [8, 16])
+def test_causal_intra_prediction_all_modes_and_causality(size):
+    from hvc.intra import predict_intra_block, select_best_intra_mode
+
+    rng = np.random.default_rng(123)
+    plane_a = rng.integers(0, 256, size=(64, 64), dtype=np.uint8)
+    r, c = 16, 16
+    plane_b = plane_a.copy()
+    # Thay đổi vùng chưa mã hóa (bên trong, bên dưới, bên phải) không được ảnh hưởng dự đoán.
+    plane_b[r:, c:] = 255 - plane_b[r:, c:]
+    plane_b[r - 1, c + size :] = 0
+    for mode in range(4):
+        pa = predict_intra_block(plane_a, r, c, size, mode)
+        pb = predict_intra_block(plane_b, r, c, size, mode)
+        assert pa.shape == (size, size) and pa.dtype == np.uint8
+        assert np.array_equal(pa, pb)
+    cur = plane_a[r : r + size, c : c + size]
+    best_mode, pred, sad = select_best_intra_mode(cur, plane_a, r, c, size)
+    assert 0 <= best_mode <= 3 and pred.shape == (size, size) and sad >= 0
+
+
+def test_mjpeg_baseline_3ch_encode_decode_parity():
+    from hvc.color_io import rgb_to_ycbcr420
+    from hvc.data_utils import generate_synthetic_video
+    from hvc.metrics import compute_psnr
+    from hvc.mjpeg_baseline import decode_mjpeg, encode_mjpeg
+
+    frames = generate_synthetic_video(num_frames=3, height=64, width=80)
+    h, w = frames[0].shape[:2]
+    ycc = [rgb_to_ycbcr420(f) for f in frames]
+    psnrs = []
+    for q in (20, 50, 85):
+        bs, enc_rec, stats = encode_mjpeg(ycc, quality=q, orig_shape=(h, w))
+        dec_rec = decode_mjpeg(bs)
+        assert len(dec_rec) == len(frames) and stats["total_bytes"] == len(bs)
+        for a, b in zip(enc_rec, dec_rec):
+            assert np.array_equal(a, b)
+        psnrs.append(float(np.mean([compute_psnr(o, r) for o, r in zip(frames, dec_rec)])))
+    assert psnrs[0] < psnrs[1] < psnrs[2]
 
 
 # =============================================================================

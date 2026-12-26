@@ -16,7 +16,14 @@ Biên khung hình được mở rộng bằng kẹp biên (edge clamping).
 from __future__ import annotations
 
 import numpy as np
-from numba import njit
+try:
+    from numba import njit
+except ImportError:
+    def njit(fn=None, **_kwargs):
+        """Fallback no-op decorator khi môi trường chưa cài numba."""
+        if fn is None:
+            return lambda f: f
+        return fn
 
 FIR_TAPS = np.array([1, -5, 20, 20, -5, 1], dtype=np.int32)
 

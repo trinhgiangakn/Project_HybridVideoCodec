@@ -63,26 +63,18 @@ from .types import (
 )
 
 # =============================================================================
-# Nạp hàm của TV1/TV2 (tự dùng stub tạm nếu module thật chưa được merge)
+# Nạp hàm từ các module thành phần
 # =============================================================================
 STUBBED_MODULES: list[str] = []
 
 
 def _resolve(module: str, names: list[str]) -> dict:
+    """Import trực tiếp các hàm bắt buộc từ module thành phần trong package ``hvc``."""
     full = f"hvc.{module}"
-    try:
-        mod = importlib.import_module(full)
-        missing = [n for n in names if not hasattr(mod, n)]
-        if missing:  # file đã có nhưng chưa viết xong -> dùng stub tạm
-            from . import _dev_stubs as mod
-
-            STUBBED_MODULES.append(f"{module} (chưa có {', '.join(missing)})")
-    except ModuleNotFoundError as e:
-        if not (e.name or "").startswith("hvc."):
-            raise  # thiếu thư viện bên ngoài -> báo lỗi thật
-        from . import _dev_stubs as mod
-
-        STUBBED_MODULES.append(module if e.name == full else f"{module} (thiếu {e.name})")
+    mod = importlib.import_module(full)
+    missing = [n for n in names if not hasattr(mod, n)]
+    if missing:
+        raise ImportError(f"Module {full} thiếu các biểu tượng bắt buộc: {', '.join(missing)}")
     return {n: getattr(mod, n) for n in names}
 
 
@@ -94,11 +86,6 @@ _deps.update(_resolve("motion_compensation", ["predict_mvp", "compensate_luma_bl
 _deps.update(_resolve("mode_decision", ["detect_scene_change", "choose_p_macroblock_mode"]))
 _deps.update(_resolve("rate_control", ["RateController"]))
 DEPS = SimpleNamespace(**_deps)
-if STUBBED_MODULES:
-    warnings.warn(
-        "hvc.codec đang dùng stub tạm (hvc/_dev_stubs.py) cho: " + ", ".join(STUBBED_MODULES),
-        stacklevel=2,
-    )
 
 # =============================================================================
 # Hằng số cú pháp
