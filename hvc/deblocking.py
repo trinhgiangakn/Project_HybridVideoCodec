@@ -16,11 +16,19 @@ Bảng alpha, beta (Bảng 8-16) và tC0 (Bảng 8-17) lấy theo chuẩn ITU-T 
 """
 from __future__ import annotations
 
+from typing import Any, Callable, TypeVar, overload
+
 import numpy as np
 try:
     from numba import njit
 except ImportError:
-    def njit(fn=None, **_kwargs):
+    _F = TypeVar("_F", bound=Callable[..., Any])
+
+    @overload
+    def njit(fn: _F, **_kwargs: Any) -> _F: ...
+    @overload
+    def njit(fn: None = None, **_kwargs: Any) -> Callable[[_F], _F]: ...
+    def njit(fn: Any = None, **_kwargs: Any) -> Any:
         """Fallback no-op decorator khi môi trường chưa cài numba."""
         if fn is None:
             return lambda f: f

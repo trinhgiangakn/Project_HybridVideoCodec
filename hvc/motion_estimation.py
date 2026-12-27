@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import overload, Literal
+from typing import Any, Callable, Literal, TypeVar, overload
 
 import numpy as np
 try:
     from numba import njit
 except ImportError:
-    def njit(fn=None, **_kwargs):
+    _F = TypeVar("_F", bound=Callable[..., Any])
+
+    @overload
+    def njit(fn: _F, **_kwargs: Any) -> _F: ...
+    @overload
+    def njit(fn: None = None, **_kwargs: Any) -> Callable[[_F], _F]: ...
+    def njit(fn: Any = None, **_kwargs: Any) -> Any:
         """Fallback no-op decorator khi môi trường chưa cài numba."""
         if fn is None:
             return lambda f: f

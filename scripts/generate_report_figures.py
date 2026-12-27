@@ -1,11 +1,17 @@
-"""Generate Part 1 report figures: R-D curves, BD-Rate/BD-PSNR, and ME speed/search_pts (Member 2).
+"""Generate all 6 DSP report figures (Member 2 / Phùng Minh Hiếu).
 
-Reads JSON/CSV outputs from ``hvc/benchmark.py`` and saves high-DPI PNG figures
-into ``report_figures/``:
+Reads JSON/CSV outputs from ``hvc/benchmark.py`` and runs targeted DSP probes
+to save 6 high-DPI (300 DPI) PNG figures into ``report_figures/``:
     - ``fig1_rd_curves_hybrid_vs_mjpeg.png``: R-D curves (PSNR-Y vs kbps) for each sequence
     - ``fig2_bd_rate_psnr_summary.png``: BD-Rate (%) and BD-PSNR (dB) summary across sequences
     - ``fig3_me_speed_and_search_pts.png``: FPS and average ``search_pts`` comparison across
-      Full Search, Diamond Search, and 2D-FFT Phase Correlation.
+      Full Search, Diamond Search, and 2D-FFT Phase Correlation
+    - ``fig4_fft_corr_surface.png``: 2D-FFT Phase Correlation surface (2D heatmap, 3D surface,
+      and reference/current displacement crop with PSR metric)
+    - ``fig5_cbr_vbv_rate_control.png``: CBR VBV rate control tracking (bitrate/frame,
+      cumulative average bitrate, QP evolution, and VBV buffer fullness)
+    - ``fig6_dsp_visualizations.png``: DSP frame inspector (Quiver MV field, MBMode map,
+      and before/after In-loop Adaptive Deblocking Filter with difference heatmap)
 """
 
 from __future__ import annotations
@@ -29,6 +35,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from matplotlib.colors import ListedColormap
+from matplotlib.patches import Patch, Rectangle
 from hvc.codec import HybridVideoEncoder
 from hvc.color_io import rgb_to_ycbcr420
 from hvc.data_utils import generate_synthetic_video, load_video_frames
@@ -39,11 +47,12 @@ from hvc.motion_estimation import (
     fft_phase_corr_block,
     full_search_block,
 )
-from hvc.types import CodecConfig
+from hvc.types import CodecConfig, MBMode
 
 DEFAULT_BENCHMARK_JSON = _PROJECT_ROOT / "results" / "benchmark_results.json"
 DEFAULT_BENCHMARK_CSV = _PROJECT_ROOT / "results" / "benchmark_results.csv"
 DEFAULT_ME_JSON = _PROJECT_ROOT / "results" / "me_comparison.json"
+DEFAULT_CBR_JSON = _PROJECT_ROOT / "results" / "cbr_vbv_trace.json"
 DEFAULT_OUT_DIR = _PROJECT_ROOT / "report_figures"
 
 _PALETTE = {
@@ -528,15 +537,538 @@ def _load_or_measure_me(
     return stats, subtitle
 
 
+def _load_sample_sequence(max_frames: int = 30) -> tuple[list[np.ndarray], float, str]:
+    """Load Foreman CIF if available, otherwise fall back to synthetic CIF sequence."""
+    foreman = next(
+        (
+            p
+            for p in (_PROJECT_ROOT / "data" / "foreman_cif.y4m", _PROJECT_ROOT / "data" / "foreman_cif.yuv")
+            if p.exists()
+        ),
+        None,
+    )
+    if foreman is not None:
+        frames, fps = load_video_frames(foreman, max_frames=max_frames)
+        label = f"Foreman CIF ({frames[0].shape[1]}×{frames[0].shape[0]}, {len(frames)} frames)"
+        return list(frames), float(fps), label
+    frames = generate_synthetic_video(num_frames=max_frames, height=288, width=352)
+    label = f"Synthetic CIF ({frames[0].shape[1]}×{frames[0].shape[0]}, {len(frames)} frames)"
+    return list(frames), 30.0, label
+
+
+def plot_fft_corr_surface(
+    out_path: Path,
+    search_range: int = 16,
+    qp: int = 26,
+) -> Path:
+    """Plot 2D-FFT Phase Correlation surface (2D heatmap, 3D surface, and motion crop)."""
+    frames, _fps, seq_label = _load_sample_sequence(max_frames=12)
+    ref_y = rgb_to_ycbcr420(frames[4])[0]
+    cur_y = rgb_to_ycbcr420(frames[6])[0]
+    planes = build_halfpel_planes(ref_y)
+
+    # Pick a high-texture 16x16 macroblock with clear motion inside the frame
+    h, w = cur_y.shape
+    lam = float(np.sqrt(0.85 * (2.0 ** ((qp - 12) / 3.0))))
+    best_score = -1.0
+    best_pos = (h // 2 - 16, w // 2 - 16)
+    best_tuple: tuple[np.int16, np.int16, int, int, np.ndarray] | None = None
+
+    for r in range(32, h - 32, 16):
+        for c in range(32, w - 32, 16):
+            blk = cur_y[r : r + 16, c : c + 16]
+            if float(np.std(blk)) < 20.0:
+                continue
+            mv_x, mv_y, sad, pts, surf = fft_phase_corr_block(
+                blk, planes, r, c, 16, search_range, (0, 0), lam, True, return_surface=True
+            )
+            mag = np.hypot(float(mv_x) / 2.0, float(mv_y) / 2.0)
+            if 1.0 <= mag <= search_range - 1:
+                peak = float(np.max(surf))
+                score = peak * (1.0 + 0.1 * mag)
+                if score > best_score:
+                    best_score = score
+                    best_pos = (r, c)
+                    best_tuple = (mv_x, mv_y, sad, pts, surf)
+
+    if best_tuple is None:
+        r, c = best_pos
+        best_tuple = fft_phase_corr_block(
+            cur_y[r : r + 16, c : c + 16],
+            planes,
+            r,
+            c,
+            16,
+            search_range,
+            (0, 0),
+            lam,
+            True,
+            return_surface=True,
+        )
+
+    r, c = best_pos
+    mv_x, mv_y, sad, search_pts, corr_surface = best_tuple
+    win_size = corr_surface.shape[0]
+    cy = win_size // 2
+    cx = win_size // 2
+
+    # Compute Peak-to-Sidelobe Ratio (PSR) inside valid ROI
+    roi = corr_surface[cy - search_range : cy + search_range + 1, cx - search_range : cx + search_range + 1]
+    peak_val = float(np.max(roi))
+    flat_idx = int(np.argmax(roi))
+    rel_y, rel_x = divmod(flat_idx, roi.shape[1])
+    py = cy - search_range + rel_y
+    px = cx - search_range + rel_x
+    est_dx = -(px - cx)
+    est_dy = -(py - cy)
+
+    mask = np.ones_like(roi, dtype=bool)
+    mask[max(0, rel_y - 2) : rel_y + 3, max(0, rel_x - 2) : rel_x + 3] = False
+    sidelobe = roi[mask]
+    psr = (peak_val - float(np.mean(sidelobe))) / max(float(np.std(sidelobe)), 1e-9)
+
+    fig = plt.figure(figsize=(14.4, 4.9))
+    gs = fig.add_gridspec(1, 3, width_ratios=[1.15, 1.25, 0.95], wspace=0.28)
+
+    # Panel 1: 2D correlation heatmap in displacement coordinates (dx, dy)
+    ax1 = fig.add_subplot(gs[0, 0])
+    # Map surface so horizontal axis = dx = -(x - cx), vertical axis = dy = -(y - cy)
+    disp_surf = np.flip(corr_surface)
+    extent = [-cx - 0.5, cx + 0.5, cy + 0.5, -cy - 0.5]
+    im = ax1.imshow(disp_surf, cmap="inferno", extent=extent, aspect="equal")
+    roi_rect = Rectangle(
+        (-search_range - 0.5, -search_range - 0.5),
+        2 * search_range + 1,
+        2 * search_range + 1,
+        fill=False,
+        edgecolor="#38BDF8",
+        linestyle="--",
+        linewidth=1.5,
+        label=f"ROI [−{search_range}, +{search_range}]",
+    )
+    ax1.add_patch(roi_rect)
+    ax1.axhline(0, color="white", lw=0.6, alpha=0.55, linestyle=":")
+    ax1.axvline(0, color="white", lw=0.6, alpha=0.55, linestyle=":")
+    ax1.scatter([est_dx], [est_dy], s=110, facecolors="none", edgecolors="#22C55E", lw=2.0, zorder=5)
+    ax1.annotate(
+        f"Peak ({est_dx:+d}, {est_dy:+d}) px\nR={peak_val:.3f} | PSR={psr:.1f}",
+        xy=(est_dx, est_dy),
+        xytext=(est_dx + (4 if est_dx < 4 else -19), est_dy + (6 if est_dy < 4 else -9)),
+        color="white",
+        fontsize=7.8,
+        fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#0F172A", alpha=0.78, edgecolor="#22C55E"),
+        arrowprops=dict(arrowstyle="->", color="#22C55E", lw=1.2),
+    )
+    cbar = fig.colorbar(im, ax=ax1, fraction=0.046, pad=0.04)
+    cbar.set_label("Phase Correlation R(dx, dy)", fontsize=8.5)
+    ax1.set_title("Bề mặt tương quan pha 2D")
+    ax1.set_xlabel("Dịch chuyển ngang dx (pixel)")
+    ax1.set_ylabel("Dịch chuyển dọc dy (pixel)")
+    ax1.legend(loc="lower right", fontsize=7.5, framealpha=0.85)
+
+    # Panel 2: 3D surface inside search ROI
+    ax2 = fig.add_subplot(gs[0, 1], projection="3d")
+    dx_vals = np.arange(-search_range, search_range + 1)
+    dy_vals = np.arange(-search_range, search_range + 1)
+    XX, YY = np.meshgrid(dx_vals, dy_vals)
+    ZZ = np.flip(roi)
+    surf_plot = ax2.plot_surface(XX, YY, ZZ, cmap="viridis", linewidth=0.15, antialiased=True, alpha=0.93)
+    ax2.scatter([est_dx], [est_dy], [peak_val], color="#EF4444", s=45, zorder=10, label="Đỉnh tương quan")
+    ax2.set_title("Biểu diễn 3D đỉnh xung Dirac (IFFT2)")
+    ax2.set_xlabel("dx (px)", labelpad=6, fontsize=8.5)
+    ax2.set_ylabel("dy (px)", labelpad=6, fontsize=8.5)
+    ax2.set_zlabel("R(dx, dy)", labelpad=5, fontsize=8.5)
+    ax2.tick_params(labelsize=7.5)
+    ax2.view_init(elev=28, azim=-48)
+    fig.colorbar(surf_plot, ax=ax2, fraction=0.032, pad=0.14, shrink=0.66)
+
+    # Panel 3: Reference search window with current block & MV arrow overlay
+    ax3 = fig.add_subplot(gs[0, 2])
+    pad = search_range
+    rows = np.clip(np.arange(r - pad, r + 16 + pad), 0, h - 1)
+    cols = np.clip(np.arange(c - pad, c + 16 + pad), 0, w - 1)
+    ref_crop = ref_y[np.ix_(rows, cols)]
+    ax3.imshow(ref_crop, cmap="gray", vmin=0, vmax=255)
+    ax3.add_patch(
+        Rectangle((pad - 0.5, pad - 0.5), 16, 16, fill=False, edgecolor="#F59E0B", lw=1.8, label="Vị trí gốc (cur)")
+    )
+    mv_x_px = float(mv_x) / 2.0
+    mv_y_px = float(mv_y) / 2.0
+    ax3.add_patch(
+        Rectangle(
+            (pad + mv_x_px - 0.5, pad + mv_y_px - 0.5),
+            16,
+            16,
+            fill=False,
+            edgecolor="#22C55E",
+            lw=1.8,
+            linestyle="--",
+            label="Khối khớp (ref)",
+        )
+    )
+    ax3.annotate(
+        "",
+        xy=(pad + 8 + mv_x_px, pad + 8 + mv_y_px),
+        xytext=(pad + 8, pad + 8),
+        arrowprops=dict(arrowstyle="->", color="#EF4444", lw=2.2),
+    )
+    ax3.set_title("Vector chuyển động tìm được")
+    ax3.set_xlabel(
+        f"MV tinh chỉnh = ({mv_x_px:+.1f}, {mv_y_px:+.1f}) px\n"
+        f"SAD={sad} | search_pts={search_pts}",
+        fontsize=8.5,
+    )
+    ax3.set_xticks([])
+    ax3.set_yticks([])
+    ax3.legend(loc="lower center", fontsize=7.5, framealpha=0.88)
+
+    fig.suptitle(
+        f"Bề mặt tương quan pha 2D-FFT (Hann + Cross-Power Spectrum) — {seq_label}, MB tại (r={r}, c={c})",
+        fontsize=12.4,
+        fontweight="bold",
+    )
+    fig.subplots_adjust(top=0.84, bottom=0.14, left=0.055, right=0.965)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=300)
+    plt.close(fig)
+    return out_path
+
+
+def _load_or_run_cbr_trace(
+    cbr_json: Path,
+    target_bitrate_kbps: float = 400.0,
+    max_frames: int = 30,
+    gop_size: int = 15,
+    initial_qp: int = 26,
+) -> dict[str, Any]:
+    if cbr_json.exists():
+        return json.loads(cbr_json.read_text(encoding="utf-8"))
+
+    frames, fps, seq_label = _load_sample_sequence(max_frames=max_frames)
+    cfg = CodecConfig(
+        gop_size=gop_size,
+        qp=initial_qp,
+        rate_control="cbr",
+        target_bitrate_kbps=target_bitrate_kbps,
+        fps=fps,
+        me_algo="diamond",
+        search_range=16,
+        use_halfpel=True,
+        use_deblocking=True,
+        use_scene_detect=True,
+        enable_subblock_8x8=True,
+    )
+    enc = HybridVideoEncoder(cfg)
+    data, infos = enc.encode(frames)
+
+    avg_frame_bits = (target_bitrate_kbps * 1000.0) / fps
+    vbv_kbits = 0.0
+    records: list[dict[str, Any]] = []
+    cum_bits = 0.0
+    for idx, info in enumerate(infos):
+        bits = float(info.bytes_used * 8)
+        cum_bits += bits
+        vbv_kbits += (bits - avg_frame_bits) / 1000.0
+        inst_kbps = (bits * fps) / 1000.0
+        cum_kbps = (cum_bits / ((idx + 1) / fps)) / 1000.0
+        records.append(
+            {
+                "frame_idx": int(info.frame_idx),
+                "frame_type": str(info.frame_type),
+                "qp_used": int(info.qp_used),
+                "bytes_used": int(info.bytes_used),
+                "inst_bitrate_kbps": inst_kbps,
+                "cum_bitrate_kbps": cum_kbps,
+                "vbv_kbits": vbv_kbits,
+                "psnr_y": float(info.psnr_y),
+            }
+        )
+
+    final_kbps = (len(data) * 8.0 * fps / len(frames)) / 1000.0
+    payload = {
+        "sequence": seq_label,
+        "target_bitrate_kbps": target_bitrate_kbps,
+        "actual_bitrate_kbps": final_kbps,
+        "fps": fps,
+        "gop_size": gop_size,
+        "initial_qp": initial_qp,
+        "frames": records,
+    }
+    cbr_json.parent.mkdir(parents=True, exist_ok=True)
+    cbr_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return payload
+
+
+def plot_cbr_vbv_rate_control(
+    trace: dict[str, Any],
+    out_path: Path,
+) -> Path:
+    """Plot CBR VBV bitrate tracking, QP evolution, and virtual buffer fullness."""
+    recs = trace["frames"]
+    fidx = np.array([r["frame_idx"] for r in recs])
+    ftypes = [r["frame_type"] for r in recs]
+    inst_kbps = np.array([r["inst_bitrate_kbps"] for r in recs])
+    cum_kbps = np.array([r["cum_bitrate_kbps"] for r in recs])
+    qps = np.array([r["qp_used"] for r in recs])
+    vbv_kb = np.array([r["vbv_kbits"] for r in recs])
+    target = float(trace["target_bitrate_kbps"])
+    actual = float(trace["actual_bitrate_kbps"])
+    err_pct = (actual - target) / max(target, 1e-9) * 100.0
+    i_mask = np.array([t == "I" for t in ftypes])
+
+    fig = plt.figure(figsize=(12.6, 6.8))
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.15, 1.0], hspace=0.38, wspace=0.26)
+
+    # Top row (spanning both columns): Bitrate tracking
+    ax1 = fig.add_subplot(gs[0, :])
+    bar_colors = ["#F97316" if t == "I" else "#38BDF8" for t in ftypes]
+    ax1.bar(fidx, inst_kbps, width=0.68, color=bar_colors, alpha=0.65, edgecolor="#0F172A", lw=0.45)
+    ax1.plot(fidx, cum_kbps, "-o", color="#0369A1", lw=2.2, ms=4.5, label=f"Bitrate TB tích lũy ({actual:.1f} kbps)")
+    ax1.axhline(target, color="#DC2626", linestyle="--", lw=1.8, label=f"Target CBR ({target:.0f} kbps)")
+    legend_handles = [
+        Patch(facecolor="#F97316", alpha=0.75, edgecolor="#0F172A", lw=0.45, label="I-frame (kbps tức thời)"),
+        Patch(facecolor="#38BDF8", alpha=0.75, edgecolor="#0F172A", lw=0.45, label="P-frame (kbps tức thời)"),
+    ]
+    h_lines, l_lines = ax1.get_legend_handles_labels()
+    ax1.legend(handles=legend_handles + h_lines, loc="upper right", fontsize=8.3, ncol=2)
+    ax1.set_title(
+        f"Bám Bitrate CBR (Sai số tích lũy cuối chuỗi: {err_pct:+.2f}% | GOP={trace['gop_size']})"
+    )
+    ax1.set_xlabel("Chỉ số frame (t)")
+    ax1.set_ylabel("Bitrate (kbps)")
+    ax1.set_xticks(fidx[:: max(1, len(fidx) // 15)])
+
+    # Bottom-left: QP evolution
+    ax2 = fig.add_subplot(gs[1, 0])
+    ax2.plot(fidx, qps, "-s", color="#7C3AED", lw=2.0, ms=4.5, label="QP sử dụng")
+    ax2.scatter(fidx[i_mask], qps[i_mask], color="#F97316", s=62, zorder=5, edgecolor="#0F172A", lw=0.6, label="I-frame")
+    ax2.axhline(trace["initial_qp"], color="#94A3B8", linestyle=":", lw=1.3, label=f"QP khởi tạo ({trace['initial_qp']})")
+    ax2.set_title("Diễn biến tham số lượng tử hóa QP")
+    ax2.set_xlabel("Chỉ số frame (t)")
+    ax2.set_ylabel("QP")
+    ax2.set_ylim(max(0, int(qps.min()) - 4), min(51, int(qps.max()) + 4))
+    ax2.legend(loc="best", fontsize=8.2)
+
+    # Bottom-right: VBV virtual buffer fullness
+    ax3 = fig.add_subplot(gs[1, 1])
+    ax3.fill_between(fidx, 0.0, vbv_kb, where=(vbv_kb >= 0), color="#FCA5A5", alpha=0.55, interpolate=True, label="Vượt ngân sách (d_t > 0)")
+    ax3.fill_between(fidx, 0.0, vbv_kb, where=(vbv_kb < 0), color="#86EFAC", alpha=0.55, interpolate=True, label="Dư ngân sách (d_t < 0)")
+    ax3.plot(fidx, vbv_kb, "-o", color="#0F172A", lw=1.8, ms=3.8)
+    ax3.axhline(0.0, color="#334155", lw=1.0, linestyle="--")
+    ax3.set_title(r"Mức đầy bộ đệm ảo VBV ($d_t = d_{t-1} + R_{t-1} - \bar{R}$)")
+    ax3.set_xlabel("Chỉ số frame (t)")
+    ax3.set_ylabel("Độ lệch bộ đệm (kbits)")
+    ax3.legend(loc="best", fontsize=8.0)
+
+    fig.suptitle(
+        f"Điều khiển tốc độ vòng kín CBR VBV & mô hình R-Q — {trace['sequence']}",
+        fontsize=13.0,
+        fontweight="bold",
+    )
+    fig.subplots_adjust(top=0.90, bottom=0.09, left=0.07, right=0.97)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=300)
+    plt.close(fig)
+    return out_path
+
+
+def plot_dsp_visualizations(
+    out_path: Path,
+    qp: int = 32,
+    frame_idx: int = 5,
+) -> Path:
+    """Plot DSP inspector panels: Quiver MV field, MBMode map, and before/after Deblocking."""
+    frames, fps, seq_label = _load_sample_sequence(max_frames=max(frame_idx + 2, 8))
+    cfg = CodecConfig(
+        gop_size=15,
+        qp=qp,
+        rate_control="cqp",
+        fps=fps,
+        me_algo="diamond",
+        search_range=16,
+        use_halfpel=True,
+        use_deblocking=True,
+        use_scene_detect=True,
+        enable_subblock_8x8=True,
+    )
+    enc = HybridVideoEncoder(cfg)
+    _data, infos = enc.encode(frames[: frame_idx + 1])
+    info = infos[frame_idx]
+    orig_y = rgb_to_ycbcr420(frames[frame_idx])[0]
+
+    h, w = info.pre_dbf_y.shape
+    mb_rows, mb_cols = info.mb_modes.shape
+    psnr_pre = float(compute_psnr(orig_y, info.pre_dbf_y))
+    psnr_post = float(compute_psnr(orig_y, info.post_dbf_y))
+    delta_psnr = psnr_post - psnr_pre
+
+    fig = plt.figure(figsize=(14.4, 8.8))
+    gs = fig.add_gridspec(2, 3, height_ratios=[1.15, 0.95], hspace=0.28, wspace=0.18)
+
+    # --- Top-left/mid (spanning cols 0..1? Better: split 2 top panels cleanly with nested gridspec) ---
+    gs_top = gs[0, :].subgridspec(1, 2, wspace=0.14)
+
+    # Panel 1: Quiver Motion Vector Field
+    ax_mv = fig.add_subplot(gs_top[0, 0])
+    ax_mv.imshow(info.post_dbf_y, cmap="gray", vmin=0, vmax=255, alpha=0.82)
+    xs, ys, us, vs, mags = [], [], [], [], []
+    for mr in range(mb_rows):
+        for mc in range(mb_cols):
+            mode = MBMode(int(info.mb_modes[mr, mc]))
+            if mode in (MBMode.I_16x16, MBMode.I_8x8, MBMode.P_INTRA):
+                continue
+            if mode == MBMode.P_8x8:
+                for sub_idx, (sr, sc) in enumerate(((0, 0), (0, 8), (8, 0), (8, 8))):
+                    mvx = float(info.mv_field[mr, mc, sub_idx, 0]) / 2.0
+                    mvy = float(info.mv_field[mr, mc, sub_idx, 1]) / 2.0
+                    xs.append(mc * 16 + sc + 4)
+                    ys.append(mr * 16 + sr + 4)
+                    us.append(mvx)
+                    vs.append(mvy)
+                    mags.append(np.hypot(mvx, mvy))
+            else:
+                mvx = float(info.mv_field[mr, mc, 0, 0]) / 2.0
+                mvy = float(info.mv_field[mr, mc, 0, 1]) / 2.0
+                if mvx != 0.0 or mvy != 0.0:
+                    xs.append(mc * 16 + 8)
+                    ys.append(mr * 16 + 8)
+                    us.append(mvx)
+                    vs.append(mvy)
+                    mags.append(np.hypot(mvx, mvy))
+    if xs:
+        q = ax_mv.quiver(
+            xs,
+            ys,
+            us,
+            vs,
+            mags,
+            cmap="plasma",
+            angles="xy",
+            scale_units="xy",
+            scale=0.65,
+            width=0.0045,
+            headwidth=3.6,
+            headlength=4.0,
+        )
+        cbar_mv = fig.colorbar(q, ax=ax_mv, fraction=0.036, pad=0.025)
+        cbar_mv.set_label("|MV| (pixel)", fontsize=8.5)
+    ax_mv.set_title(f"Trường Vector Chuyển Động (Quiver MV — {info.frame_type}-frame #{frame_idx}, QP={qp})")
+    ax_mv.set_xticks([])
+    ax_mv.set_yticks([])
+
+    # Panel 2: MBMode Partition Map
+    ax_mode = fig.add_subplot(gs_top[0, 1])
+    group_map = np.zeros((mb_rows, mb_cols), dtype=np.int32)
+    counts = [0, 0, 0, 0]  # SKIP, P_16x16, P_8x8, Intra
+    for mr in range(mb_rows):
+        for mc in range(mb_cols):
+            m = MBMode(int(info.mb_modes[mr, mc]))
+            if m == MBMode.P_SKIP:
+                g = 0
+            elif m == MBMode.P_16x16:
+                g = 1
+            elif m == MBMode.P_8x8:
+                g = 2
+            else:
+                g = 3
+            group_map[mr, mc] = g
+            counts[g] += 1
+
+    mode_colors = ["#C9C9C9", "#257DE0", "#00B894", "#F47230"]
+    mode_labels = ["P_SKIP", "P_16×16", "P_8×8", "Intra"]
+    total_mbs = max(mb_rows * mb_cols, 1)
+    ax_mode.imshow(info.post_dbf_y, cmap="gray", vmin=0, vmax=255)
+    ax_mode.imshow(
+        group_map,
+        cmap=ListedColormap(mode_colors),
+        vmin=0,
+        vmax=3,
+        alpha=0.55,
+        extent=(-0.5, w - 0.5, h - 0.5, -0.5),
+        interpolation="nearest",
+    )
+    for r_line in range(0, h + 1, 16):
+        ax_mode.axhline(r_line - 0.5, color="#0F172A", lw=0.35, alpha=0.4)
+    for c_line in range(0, w + 1, 16):
+        ax_mode.axvline(c_line - 0.5, color="#0F172A", lw=0.35, alpha=0.4)
+    patches = [
+        Patch(facecolor=mode_colors[i], edgecolor="#0F172A", lw=0.6, label=f"{mode_labels[i]}: {counts[i] / total_mbs * 100:.1f}%")
+        for i in range(4)
+    ]
+    ax_mode.legend(handles=patches, loc="lower center", bbox_to_anchor=(0.5, -0.11), ncol=4, fontsize=8.0, frameon=True)
+    ax_mode.set_title(f"Bản đồ phân vùng MBMode (RDO — {mb_rows}×{mb_cols} MBs)")
+    ax_mode.set_xticks([])
+    ax_mode.set_yticks([])
+
+    # --- Bottom row: Zoomed crop before/after Deblocking + |diff| heatmap ---
+    diff_full = np.abs(info.post_dbf_y.astype(np.float64) - info.pre_dbf_y.astype(np.float64))
+    crop_size = 96
+    best_y0, best_x0, best_energy = h // 2 - crop_size // 2, w // 2 - crop_size // 2, -1.0
+    for y0 in range(0, h - crop_size + 1, 16):
+        for x0 in range(0, w - crop_size + 1, 16):
+            e = float(np.mean(diff_full[y0 : y0 + crop_size, x0 : x0 + crop_size]))
+            if e > best_energy:
+                best_energy = e
+                best_y0, best_x0 = y0, x0
+
+    pre_crop = info.pre_dbf_y[best_y0 : best_y0 + crop_size, best_x0 : best_x0 + crop_size]
+    post_crop = info.post_dbf_y[best_y0 : best_y0 + crop_size, best_x0 : best_x0 + crop_size]
+    diff_crop = diff_full[best_y0 : best_y0 + crop_size, best_x0 : best_x0 + crop_size]
+
+    # Mark zoomed region on MV panel
+    ax_mv.add_patch(
+        Rectangle((best_x0 - 0.5, best_y0 - 0.5), crop_size, crop_size, fill=False, edgecolor="#22C55E", lw=1.8, linestyle="--")
+    )
+
+    ax_pre = fig.add_subplot(gs[1, 0])
+    ax_pre.imshow(pre_crop, cmap="gray", vmin=0, vmax=255)
+    ax_pre.set_title(f"Trước Deblocking (vùng phóng {crop_size}×{crop_size})\nPSNR-Y toàn khung: {psnr_pre:.2f} dB")
+    ax_pre.set_xticks([])
+    ax_pre.set_yticks([])
+
+    ax_post = fig.add_subplot(gs[1, 1])
+    ax_post.imshow(post_crop, cmap="gray", vmin=0, vmax=255)
+    ax_post.set_title(
+        f"Sau Deblocking In-loop (H.264 α/β/tC0)\nPSNR-Y toàn khung: {psnr_post:.2f} dB ({delta_psnr:+.2f} dB)"
+    )
+    ax_post.set_xticks([])
+    ax_post.set_yticks([])
+
+    ax_diff = fig.add_subplot(gs[1, 2])
+    vmax_d = max(float(np.percentile(diff_crop, 99.5)), 2.0)
+    im_d = ax_diff.imshow(diff_crop, cmap="hot", vmin=0, vmax=vmax_d)
+    cbar_d = fig.colorbar(im_d, ax=ax_diff, fraction=0.046, pad=0.04)
+    cbar_d.set_label("|Post − Pre| (mức xám)", fontsize=8.3)
+    ax_diff.set_title(f"Bản đồ sai khác biên lọc |Post − Pre|\nMAE vùng phóng: {best_energy:.2f} | Max: {diff_crop.max():.0f}")
+    ax_diff.set_xticks([])
+    ax_diff.set_yticks([])
+
+    fig.suptitle(
+        f"Trực quan hóa DSP nội khung: Quiver MV, MBMode & In-loop Deblocking — {seq_label}",
+        fontsize=13.0,
+        fontweight="bold",
+    )
+    fig.subplots_adjust(top=0.91, bottom=0.06, left=0.04, right=0.96)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=300)
+    plt.close(fig)
+    return out_path
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Generate Part 1 DSP report figures (R-D, BD-Rate, ME).")
+    p = argparse.ArgumentParser(description="Generate all 6 DSP report figures (R-D, BD-Rate, ME, FFT, CBR, DSP).")
     p.add_argument("--benchmark-json", type=Path, default=DEFAULT_BENCHMARK_JSON)
     p.add_argument("--benchmark-csv", type=Path, default=DEFAULT_BENCHMARK_CSV)
     p.add_argument("--me-json", type=Path, default=DEFAULT_ME_JSON)
+    p.add_argument("--cbr-json", type=Path, default=DEFAULT_CBR_JSON)
     p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     p.add_argument("--me-frames", type=int, default=12)
     p.add_argument("--me-search-range", type=int, default=16)
     p.add_argument("--me-qp", type=int, default=26)
+    p.add_argument("--cbr-frames", type=int, default=30)
+    p.add_argument("--cbr-target-kbps", type=float, default=400.0)
+    p.add_argument("--dsp-qp", type=int, default=32)
     return p
 
 
@@ -557,9 +1089,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     fig3 = plot_me_comparison(me_stats, args.out_dir / "fig3_me_speed_and_search_pts.png", subtitle=subtitle)
 
-    print(f"Saved: {fig1}")
-    print(f"Saved: {fig2}")
-    print(f"Saved: {fig3}")
+    fig4 = plot_fft_corr_surface(
+        args.out_dir / "fig4_fft_corr_surface.png",
+        search_range=args.me_search_range,
+        qp=args.me_qp,
+    )
+
+    cbr_trace = _load_or_run_cbr_trace(
+        args.cbr_json,
+        target_bitrate_kbps=args.cbr_target_kbps,
+        max_frames=args.cbr_frames,
+        gop_size=15,
+        initial_qp=args.me_qp,
+    )
+    fig5 = plot_cbr_vbv_rate_control(cbr_trace, args.out_dir / "fig5_cbr_vbv_rate_control.png")
+
+    fig6 = plot_dsp_visualizations(
+        args.out_dir / "fig6_dsp_visualizations.png",
+        qp=args.dsp_qp,
+        frame_idx=5,
+    )
+
+    for fig_path in (fig1, fig2, fig3, fig4, fig5, fig6):
+        print(f"Saved: {fig_path}")
     return 0
 
 

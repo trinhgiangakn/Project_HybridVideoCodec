@@ -15,11 +15,19 @@ Biên khung hình được mở rộng bằng kẹp biên (edge clamping).
 """
 from __future__ import annotations
 
+from typing import Any, Callable, TypeVar, overload
+
 import numpy as np
 try:
     from numba import njit
 except ImportError:
-    def njit(fn=None, **_kwargs):
+    _F = TypeVar("_F", bound=Callable[..., Any])
+
+    @overload
+    def njit(fn: _F, **_kwargs: Any) -> _F: ...
+    @overload
+    def njit(fn: None = None, **_kwargs: Any) -> Callable[[_F], _F]: ...
+    def njit(fn: Any = None, **_kwargs: Any) -> Any:
         """Fallback no-op decorator khi môi trường chưa cài numba."""
         if fn is None:
             return lambda f: f
@@ -29,12 +37,12 @@ FIR_TAPS = np.array([1, -5, 20, 20, -5, 1], dtype=np.int32)
 
 
 @njit(cache=True, inline="always")
-def _clip_u8(v: int) -> int:
+def _clip_u8(v: int | np.int32) -> int:
     if v < 0:
         return 0
     if v > 255:
         return 255
-    return v
+    return int(v)
 
 
 @njit(cache=True, inline="always")

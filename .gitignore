@@ -28,6 +28,7 @@ data/*
 report_figures/*.png
 report_figures/*.pdf
 !report_figures/.gitkeep
+results/
 
 # IDE & OS
 .vscode/
