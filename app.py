@@ -21,7 +21,7 @@ import os
 import tempfile
 import time
 from dataclasses import replace
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence, cast
 
 import cv2
 import matplotlib
@@ -40,7 +40,7 @@ from hvc.codec import DEPS, HybridVideoDecoder, HybridVideoEncoder  # noqa: E402
 from hvc.data_utils import load_video_frames  # noqa: E402
 from hvc.metrics import compute_bd_rate, compute_bd_rate_and_bd_psnr  # noqa: E402
 from hvc.mjpeg_baseline import encode_mjpeg  # noqa: E402
-from hvc.types import CodecConfig, FrameDebugInfo, MBMode  # noqa: E402
+from hvc.types import CodecConfig, FrameDebugInfo, MBMode, MEAlgorithm, RateControlMode  # noqa: E402
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(ROOT, "data")
@@ -460,7 +460,7 @@ def frames_to_mp4(frames: list[np.ndarray], fps: float) -> bytes:
 
         buf = io.BytesIO()
         with av.open(buf, mode="w", format="mp4") as box:
-            stream = box.add_stream("libx264", rate=max(1, int(round(fps))))
+            stream = box.add_stream("libx264", rate=max(1, round(fps)))
             cc = stream.codec_context
             cc.width, cc.height, cc.pix_fmt = w2, h2, "yuv420p"
             cc.options = {"crf": "16", "preset": "veryfast"}
@@ -479,7 +479,7 @@ def frames_to_mp4(frames: list[np.ndarray], fps: float) -> bytes:
             for fourcc_name in ("avc1", "mp4v"):
                 cand = cv2.VideoWriter(
                     tmp_path,
-                    cv2.VideoWriter_fourcc(*fourcc_name),
+                    cv2.VideoWriter_fourcc(*fourcc_name),  # type: ignore[attr-defined]  # pyrefly: ignore[missing-attribute]
                     max(1.0, float(fps)),
                     (w2, h2),
                 )
@@ -1112,10 +1112,10 @@ with tab1:
     cfg = CodecConfig(
         gop_size=gop,
         qp=qp,
-        rate_control=rc_mode,
+        rate_control=cast(RateControlMode, rc_mode),
         target_bitrate_kbps=float(target),
         fps=30.0,
-        me_algo=me_algo,
+        me_algo=cast(MEAlgorithm, me_algo),
         search_range=search_range,
         use_halfpel=use_halfpel,
         use_deblocking=use_dbf,
@@ -1457,12 +1457,16 @@ with tab3:
             )
             rd_c1, rd_c2 = st.columns([1.8, 1.4], vertical_alignment="bottom", gap="medium")
             with rd_c1:
-                n_rd = st.slider(
-                    "Số frame dùng cho quét R–D và ablation",
-                    4,
-                    len(frames),
-                    min(15, len(frames)),
-                )
+                if len(frames) <= 4:
+                    n_rd = len(frames)
+                    st.caption(f"Đang dùng toàn bộ {n_rd} frame cho quét R–D và ablation.")
+                else:
+                    n_rd = st.slider(
+                        "Số frame dùng cho quét R–D và ablation",
+                        4,
+                        len(frames),
+                        min(15, len(frames)),
+                    )
             with rd_c2:
                 run_rd = st.button("📈 Chạy quét đường cong R–D", type="primary", width="stretch")
 
@@ -1625,13 +1629,23 @@ with tab3:
                     table.append(
                         {
                             "Chuỗi": d.get("sequence", ""),
-                            "BD-Rate Y (%)": round(d["bd_rate_y_pct"], 2) if d.get("bd_rate_y_pct") is not None else "N/A",
-                            "BD-PSNR Y (dB)": round(d["bd_psnr_y_db"], 3) if d.get("bd_psnr_y_db") is not None else "N/A",
-                            "BD-Rate YUV (%)": round(d["bd_rate_yuv_pct"], 2) if d.get("bd_rate_yuv_pct") is not None else "N/A",
-                            "BD-PSNR YUV (dB)": round(d["bd_psnr_yuv_db"], 3) if d.get("bd_psnr_yuv_db") is not None else "N/A",
+                            "BD-Rate Y (%)": round(float(d["bd_rate_y_pct"]), 2) if d.get("bd_rate_y_pct") is not None else None,
+                            "BD-PSNR Y (dB)": round(float(d["bd_psnr_y_db"]), 3) if d.get("bd_psnr_y_db") is not None else None,
+                            "BD-Rate YUV (%)": round(float(d["bd_rate_yuv_pct"]), 2) if d.get("bd_rate_yuv_pct") is not None else None,
+                            "BD-PSNR YUV (dB)": round(float(d["bd_psnr_yuv_db"]), 3) if d.get("bd_psnr_yuv_db") is not None else None,
                         }
                     )
-                st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch")
+                st.dataframe(
+                    pd.DataFrame(table),
+                    hide_index=True,
+                    width="stretch",
+                    column_config={
+                        "BD-Rate Y (%)": st.column_config.NumberColumn(format="%+.2f"),
+                        "BD-PSNR Y (dB)": st.column_config.NumberColumn(format="%+.3f"),
+                        "BD-Rate YUV (%)": st.column_config.NumberColumn(format="%+.2f"),
+                        "BD-PSNR YUV (dB)": st.column_config.NumberColumn(format="%+.3f"),
+                    },
+                )
                 seq_names = [d.get("sequence", f"seq_{i}") for i, d in enumerate(bench["sequences"])]
                 if seq_names:
                     chosen = st.selectbox("Xem đường cong R–D của chuỗi benchmark", seq_names, key="bench_seq")

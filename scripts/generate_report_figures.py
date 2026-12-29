@@ -403,17 +403,20 @@ def plot_bd_summary(
         ax2.set_xticks(x, names)
         ax2.set_ylabel("BD-PSNR (dB)  [dương = tốt hơn]")
         ax2.set_title("BD-PSNR Gain vs MJPEG Baseline")
-        ax2.legend(fontsize=8.5)
+        max_p = max(max(bd_psnr_y, default=1.0), max(bd_psnr_yuv, default=1.0), 1.0)
+        ax2.set_ylim(0, max_p * 1.18)
+        ax2.legend(fontsize=8.5, loc="upper left")
+        lbl_bbox = dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.82)
         for i, bar in enumerate(p1):
             raw_v = sequences[i].get("bd_psnr_y_db")
             label = f"{float(raw_v):+.2f}" if raw_v is not None else "N/A"
-            y_pos = bar.get_height() + 0.12 if raw_v is not None else 0.18
-            ax2.text(bar.get_x() + bar.get_width() / 2, y_pos, label, ha="center", va="bottom", fontsize=8)
+            y_pos = bar.get_height() + 0.16 if raw_v is not None else 0.22
+            ax2.text(bar.get_x() + bar.get_width() / 2, y_pos, label, ha="center", va="bottom", fontsize=8, bbox=lbl_bbox)
         for i, bar in enumerate(p2):
             raw_v = sequences[i].get("bd_psnr_yuv_db")
             label = f"{float(raw_v):+.2f}" if raw_v is not None else "N/A"
-            y_pos = bar.get_height() + 0.12 if raw_v is not None else 0.18
-            ax2.text(bar.get_x() + bar.get_width() / 2, y_pos, label, ha="center", va="bottom", fontsize=8)
+            y_pos = bar.get_height() + 0.16 if raw_v is not None else 0.22
+            ax2.text(bar.get_x() + bar.get_width() / 2, y_pos, label, ha="center", va="bottom", fontsize=8, bbox=lbl_bbox)
     else:
         # Show average PSNR-Y of Hybrid vs MJPEG at each sequence's lowest bitrate comparison
         hyb_avg = [float(np.mean([p["psnr_y"] for p in s.get("hybrid_points", [])])) for s in sequences]
@@ -824,7 +827,7 @@ def plot_cbr_vbv_rate_control(
     ax1 = fig.add_subplot(gs[0, :])
     bar_colors = ["#F97316" if t == "I" else "#38BDF8" for t in ftypes]
     ax1.bar(fidx, inst_kbps, width=0.68, color=bar_colors, alpha=0.65, edgecolor="#0F172A", lw=0.45)
-    ax1.plot(fidx, cum_kbps, "-o", color="#0369A1", lw=2.2, ms=4.5, label=f"Bitrate TB tích lũy ({actual:.1f} kbps)")
+    ax1.plot(fidx, cum_kbps, "-o", color="#0369A1", lw=2.2, ms=4.5, label=f"Bitrate TB tích lũy (tệp: {actual:.1f} kbps)")
     ax1.axhline(target, color="#DC2626", linestyle="--", lw=1.8, label=f"Target CBR ({target:.0f} kbps)")
     legend_handles = [
         Patch(facecolor="#F97316", alpha=0.75, edgecolor="#0F172A", lw=0.45, label="I-frame (kbps tức thời)"),
@@ -833,7 +836,7 @@ def plot_cbr_vbv_rate_control(
     h_lines, l_lines = ax1.get_legend_handles_labels()
     ax1.legend(handles=legend_handles + h_lines, loc="upper right", fontsize=8.3, ncol=2)
     ax1.set_title(
-        f"Bám Bitrate CBR (Sai số tích lũy cuối chuỗi: {err_pct:+.2f}% | GOP={trace['gop_size']})"
+        f"Bám Bitrate CBR (Sai số bitrate toàn tệp: {err_pct:+.2f}% | GOP={trace['gop_size']})"
     )
     ax1.set_xlabel("Chỉ số frame (t)")
     ax1.set_ylabel("Bitrate (kbps)")

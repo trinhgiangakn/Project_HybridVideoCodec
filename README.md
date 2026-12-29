@@ -91,11 +91,11 @@ Project_HybridVideoCodec/
 │   ├── bitstream.py                   # BitWriter / BitReader & container nhị phân .dvid (CRC32)
 │   └── codec.py                       # HybridVideoEncoder & HybridVideoDecoder (Zero-Drift)
 ├── notebooks/
-│   └── experiments_report.ipynb       # Notebook phân tích kết quả thực nghiệm
+│   └── experiments_report.ipynb       # Notebook phân tích kết quả thực nghiệm (đã chạy sẵn output)
 ├── report_figures/
-│   └── .gitkeep                       # Thư mục lưu 3 biểu đồ PNG báo cáo (300 DPI)
+│   └── .gitkeep                       # Thư mục lưu 6 biểu đồ PNG báo cáo (300 DPI)
 ├── scripts/
-│   └── generate_report_figures.py     # Vẽ biểu đồ R–D, BD-Rate/BD-PSNR và so sánh 3 thuật toán ME
+│   └── generate_report_figures.py     # Xuất 6 biểu đồ (R–D, BD, 3 thuật toán ME, 2D-FFT, CBR VBV, DSP)
 ├── tests/
 │   ├── __init__.py
 │   ├── conftest.py                    # Fixture tạo chuỗi RGB kiểm thử 12 frame có chuyển cảnh
@@ -181,15 +181,19 @@ print(f"Kích thước .dvid: {len(bitstream)} bytes | Khớp bit Zero-Drift: {p
 # Chạy đối chứng MJPEG vs Hybrid trên 4 chuỗi CIF (tự tải nếu thiếu)
 python -m hvc.benchmark --auto-download --max-frames 30
 
-# Xuất 3 biểu đồ PNG độ phân giải cao (300 DPI) vào report_figures/
+# Xuất 6 biểu đồ PNG độ phân giải cao (300 DPI) vào report_figures/
 python scripts/generate_report_figures.py
 ```
 
 Kết quả đầu ra:
 - `results/benchmark_results.json` và `results/benchmark_results.csv` (số liệu chi tiết R–D, BD-Rate, BD-PSNR, FPS, `dpb_parity_ok`).
-- `report_figures/fig1_rd_curves_hybrid_vs_mjpeg.png` (đường cong R–D của từng chuỗi).
+- `results/me_comparison.json` và `results/cbr_vbv_trace.json` (số liệu so sánh 3 thuật toán ME và vết hội tụ CBR/VBV 30 frame).
+- `report_figures/fig1_rd_curves_hybrid_vs_mjpeg.png` (đường cong R–D của 4 chuỗi CIF).
 - `report_figures/fig2_bd_rate_psnr_summary.png` (biểu đồ cột BD-Rate & BD-PSNR).
 - `report_figures/fig3_me_speed_and_search_pts.png` (so sánh FPS & `search_pts` trung bình giữa Full / Diamond / 2D-FFT).
+- `report_figures/fig4_fft_corr_surface.png` (bề mặt tương quan pha 2D-FFT, biểu diễn 3D đỉnh Dirac & vector tinh chỉnh).
+- `report_figures/fig5_cbr_vbv_rate_control.png` (bám bitrate CBR, diễn biến QP và mức đầy bộ đệm ảo VBV).
+- `report_figures/fig6_dsp_visualizations.png` (trường Quiver MV, bản đồ chế độ MBMode và phóng to trước/sau In-loop Deblocking).
 
 *(Khi chưa có tệp CIF hoặc mạng ngoại tuyến, thêm cờ `--fallback-synthetic` vào lệnh `python -m hvc.benchmark`.)*
 

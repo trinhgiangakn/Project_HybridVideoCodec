@@ -213,6 +213,15 @@ def test_diamond_search_block_smooth_shift_and_halfpel() -> None:
     assert sad_ds == sad_fs == 0
     assert pts_ds < pts_fs / 10
 
+    # Spec gate shift (+7, -5) -> half-pel MV (+14, -10) on smooth unimodal surface
+    cur_75 = planes[0, 24 - 5 : 40 - 5, 24 + 7 : 40 + 7]
+    mvx_75, mvy_75, sad_75, pts_75 = diamond_search_block(
+        cur_75, planes, 24, 24, 16, 16, 0, 0, 0.5, False
+    )
+    assert (mvx_75, mvy_75) == (14, -10)
+    assert sad_75 == 0
+    assert pts_75 < pts_fs / 10
+
     # Half-pel shift (+5.5, -3.5) -> half-pel MV (+11, -7), phase 3 at (dx=5, dy=-4)
     cur_hp = planes[3, 24 - 4 : 40 - 4, 24 + 5 : 40 + 5]
     mvx_hp, mvy_hp, sad_hp, pts_hp = diamond_search_block(
@@ -842,15 +851,10 @@ def test_rate_control_qp_convergence_simulation() -> None:
     assert abs(rc_spike.average_bitrate_kbps - target_kbps) / target_kbps <= 0.15
 
 
-"""Kiểm thử DSP theo thời gian: FIR 6-tap Half-pel (TV3) và 3 thuật toán ME (TV2)."""
-import numpy as np
-import pytest
-
-from hvc.halfpel_fir import build_halfpel_planes
-
 # =============================================================================
 # [TV3] Bộ lọc nội suy FIR 6-tap Half-pixel
 # =============================================================================
+from hvc.halfpel_fir import build_halfpel_planes
 
 
 def test_fir_preserves_constant_image():
@@ -902,9 +906,3 @@ def test_fir_edge_clamping_no_out_of_bounds():
     assert planes.shape == (4, 16, 16)
     edge = np.full((4, 4), 200, dtype=np.uint8)
     assert np.all(build_halfpel_planes(edge) == 200)
-
-
-# =============================================================================
-# [TV2] Full / Diamond / 2D-FFT Phase Correlation tìm đúng (dx, dy) = (+7, -5)
-#        -> TV2 bổ sung các test của mình vào khu vực này.
-# =============================================================================
