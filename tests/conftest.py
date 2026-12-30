@@ -5,9 +5,19 @@ import pytest
 
 
 def make_test_sequence(n=12, w=96, h=72, cut=6, seed=0):
-    """Chuỗi RGB có chuyển động tịnh tiến lẻ pixel và một lần chuyển cảnh giả lập tại frame `cut`.
+    """Tạo chuỗi RGB tổng hợp có chuyển động lẻ pixel và một lần chuyển cảnh tại ``cut``.
 
-    Kích thước 96x72 cố ý không chia hết cho 16 theo chiều cao để kiểm tra padding.
+    Kích thước mặc định ``96x72`` cố ý không chia hết cho ``16`` theo chiều cao để kiểm tra padding.
+
+    Args:
+        n: Tổng số khung hình.
+        w: Chiều rộng khung hình (pixel).
+        h: Chiều cao khung hình (pixel).
+        cut: Chỉ số khung bắt đầu đổi cảnh giả lập.
+        seed: Hạt giống sinh nhiễu tất định.
+
+    Returns:
+        Danh sách ``n`` mảng khung hình RGB ``(h, w, 3)`` kiểu ``uint8``.
     """
     from skimage import data
 
@@ -25,4 +35,9 @@ def make_test_sequence(n=12, w=96, h=72, cut=6, seed=0):
 
 @pytest.fixture(scope="session")
 def test_sequence():
+    """Fixture pytest cung cấp chuỗi video kiểm thử tổng hợp dùng chung toàn phiên.
+
+    Returns:
+        Danh sách khung hình RGB tổng hợp mặc định.
+    """
     return make_test_sequence()

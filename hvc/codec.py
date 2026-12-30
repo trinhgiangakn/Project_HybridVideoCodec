@@ -1,15 +1,15 @@
-"""[TV3] Bộ điều phối HybridVideoEncoder & HybridVideoDecoder (vòng Zero-Drift).
+"""Bộ điều phối ``HybridVideoEncoder`` và ``HybridVideoDecoder`` (vòng Zero-Drift).
 
 Nguyên tắc chống trôi:
-  * Mọi điểm ảnh đưa vào DPB đều được tạo bởi CÙNG MỘT hàm `reconstruct_macroblock`, dùng chung
-    cho Encoder và Decoder. Encoder không tin vào rec_y/rec_cb/rec_cr do mode_decision (TV2) trả
-    về mà tự tái tạo lại từ đúng các phần tử cú pháp sẽ ghi vào bitstream.
-  * MV/MVD cũng được suy ra tuần tự bằng `derive_motion_vectors` (dùng chung), nên mv_grid của
-    hai phía luôn giống nhau. Encoder đặt mv_grid[mb] = 0 trước mỗi MB giống trạng thái Decoder.
-  * Sau khi tái tạo đủ một frame: deblock_frame -> build_halfpel_planes -> nạp DPB (cả hai phía).
+    - Mọi điểm ảnh đưa vào DPB đều được tạo bởi cùng một hàm ``reconstruct_macroblock``
+      dùng chung cho Encoder và Decoder. Encoder không tin vào ``rec_y/rec_cb/rec_cr``
+      do ``mode_decision`` trả về mà tái tạo lại từ chính cú pháp ghi ra bitstream.
+    - MV/MVD cũng được suy ra tuần tự bằng ``derive_motion_vectors`` dùng chung để
+      ``mv_grid`` hai phía luôn giống hệt nhau.
+    - Cuối mỗi khung hình: ``deblock_frame -> build_halfpel_planes -> nạp DPB``.
 
-Thứ tự ghi mỗi frame (mục 5.2): frame header -> bảng Canonical Huffman -> các MB theo raster.
-Mỗi MB: mode, (mode intra | MVD), rồi 16 khối Y, 4 khối Cb, 4 khối Cr (CBF + ký hiệu RLE).
+Thứ tự ghi mỗi frame: frame header -> bảng Canonical Huffman -> các MB theo raster.
+Mỗi MB: mode, (chế độ Intra | MVD), rồi 16 khối Y, 4 khối Cb, 4 khối Cr (CBF + RLE).
 """
 from __future__ import annotations
 
@@ -69,7 +69,18 @@ STUBBED_MODULES: list[str] = []
 
 
 def _resolve(module: str, names: list[str]) -> dict:
-    """Import trực tiếp các hàm bắt buộc từ module thành phần trong package ``hvc``."""
+    """Import trực tiếp các hàm bắt buộc từ module thành phần trong package ``hvc``.
+
+    Args:
+        module: Tên module con bên trong gói ``hvc`` (không gồm tiền tố ``hvc.``).
+        names: Danh sách tên hàm hoặc lớp bắt buộc phải tồn tại.
+
+    Returns:
+        Từ điển ánh xạ tên sang đối tượng đã nạp.
+
+    Raises:
+        ImportError: Nếu module thiếu bất kỳ biểu tượng bắt buộc nào.
+    """
     full = f"hvc.{module}"
     mod = importlib.import_module(full)
     missing = [n for n in names if not hasattr(mod, n)]
@@ -101,14 +112,22 @@ PMODE_TO_CODE = {
 CODE_TO_PMODE = {v: k for k, v in PMODE_TO_CODE.items()}
 
 BITSTREAM_PROFILES = {
-    # đúng bản kế hoạch: bảng Huffman (int32, uint8) và ue(mb.mode)
+    # Hồ sơ chuẩn cơ sở: bảng Huffman (int32, uint8) và ue(mb.mode).
     "plan": 0,
-    # tối ưu: bảng Huffman gọn + ánh xạ lại mode P-frame
+    # Hồ sơ tối ưu: bảng Huffman gọn + ánh xạ lại mã chế độ P-frame.
     "optimized": FLAG_COMPACT_HUFFMAN | FLAG_PMODE_REMAP,
 }
 
 
 def _pad16(n: int) -> int:
+    """Làm tròn lên kích thước ``n`` thành bội số nhỏ nhất của ``16``.
+
+    Args:
+        n: Kích thước gốc (pixel).
+
+    Returns:
+        Kích thước đã căn chỉnh bội số của ``16``.
+    """
     return (n + 15) // 16 * 16
 
 
@@ -116,10 +135,30 @@ def _pad16(n: int) -> int:
 # Các hàm dùng chung Encoder / Decoder
 # =============================================================================
 def _blocks4(plane: np.ndarray, offsets) -> np.ndarray:
+    """Tách mặt phẳng 2D thành lô khối ``4x4`` theo danh sách tọa độ ``offsets``.
+
+    Args:
+        plane: Mảng ảnh hoặc phần dư 2D.
+        offsets: Chuỗi cặp tọa độ góc trên-trái ``(row, col)``.
+
+    Returns:
+        Lô khối kích thước ``(N, 4, 4)``.
+    """
     return np.stack([plane[r : r + 4, c : c + 4] for r, c in offsets])
 
 
 def _residual_from_q(q: np.ndarray, qp: int, offsets, size: int) -> np.ndarray:
+    """Giải lượng tử, biến đổi ngược IDCT ``4x4`` và ghép về khối phần dư 2D.
+
+    Args:
+        q: Hệ số lượng tử hóa đã quét zigzag ``(N, 16)``.
+        qp: Tham số lượng tử hóa.
+        offsets: Chuỗi tọa độ góc trên-trái ``(row, col)`` của từng khối ``4x4``.
+        size: Kích thước cạnh khối đích (``8`` hoặc ``16``).
+
+    Returns:
+        Khối phần dư tái tạo ``(size, size)`` kiểu ``int32``.
+    """
     blocks = DEPS.inverse_4x4_dequant(np.ascontiguousarray(q, dtype=np.int32), qp)
     out = np.zeros((size, size), dtype=np.int32)
     for b, (r, c) in zip(blocks, offsets):
@@ -128,14 +167,37 @@ def _residual_from_q(q: np.ndarray, qp: int, offsets, size: int) -> np.ndarray:
 
 
 def _add_clip(pred: np.ndarray, res: np.ndarray) -> np.ndarray:
+    """Cộng khối dự đoán với phần dư tái tạo và kẹp về miền ``[0, 255]`` kiểu ``uint8``.
+
+    Args:
+        pred: Khối dự đoán ``uint8``.
+        res: Khối phần dư ``int32``.
+
+    Returns:
+        Khối tái tạo kiểu ``uint8``.
+    """
     return np.clip(pred.astype(np.int32) + res, 0, 255).astype(np.uint8)
 
 
 def derive_motion_vectors(mode, mv_grid, mb_r, mb_c, mvs=None, mvds=None):
-    """Suy ra (mvs, mvds) tuần tự đúng thứ tự Decoder và ghi MV vào mv_grid[mb_r, mb_c].
+    """Suy ra ``(mvs, mvds)`` tuần tự đúng thứ tự Decoder và ghi vào ``mv_grid[mb_r, mb_c]``.
 
-    Encoder truyền mvs (MV tuyệt đối) -> nhận mvds để ghi; Decoder truyền mvds -> nhận mvs.
-    mv_grid[mb_r, mb_c] phải đang bằng 0 khi gọi.
+    Encoder truyền ``mvs`` (tuyệt đối) để nhận ``mvds`` ghi bitstream; Decoder truyền
+    ``mvds`` để khôi phục ``mvs``. Ô ``mv_grid[mb_r, mb_c]`` phải bằng ``0`` khi gọi.
+
+    Args:
+        mode: Chế độ dự đoán của Macroblock (:class:`MBMode`).
+        mv_grid: Lưới vector chuyển động ``(mb_rows, mb_cols, 4, 2)`` kiểu ``int16``.
+        mb_r: Chỉ số hàng Macroblock.
+        mb_c: Chỉ số cột Macroblock.
+        mvs: Danh sách MV tuyệt đối (dùng phía Encoder).
+        mvds: Danh sách MVD đọc từ bitstream (dùng phía Decoder).
+
+    Returns:
+        Cặp danh sách ``(out_mvs, out_mvds)``.
+
+    Raises:
+        DvidFormatError: Nếu vector chuyển động vượt miền ``int16``.
     """
     out_mvs: list[tuple[int, int]] = []
     out_mvds: list[tuple[int, int]] = []
@@ -172,9 +234,31 @@ def derive_motion_vectors(mode, mv_grid, mb_r, mb_c, mvs=None, mvds=None):
 
 def reconstruct_macroblock(mode, intra_modes_y, intra_mode_c, mvs, q_y, q_cb, q_cr, qp, mb_r, mb_c,
                            rec_y, rec_cb, rec_cr, ref=None):
-    """Tái tạo 1 MB và GHI vào rec_y/rec_cb/rec_cr (ảnh trước Deblocking của frame hiện tại).
+    """Tái tạo một Macroblock và ghi trực tiếp vào ``rec_y``, ``rec_cb``, ``rec_cr``.
 
-    Hàm DUY NHẤT tạo pixel tái tạo cho cả Encoder và Decoder. Trả (pred_y, res_y) cho debug.
+    Đây là hàm duy nhất sinh pixel tái tạo (trước Deblocking) cho cả Encoder và Decoder.
+
+    Args:
+        mode: Chế độ dự đoán của Macroblock.
+        intra_modes_y: Danh sách hướng Intra kênh Y (dài 1 hoặc 4).
+        intra_mode_c: Hướng Intra dùng chung cho Cb, Cr.
+        mvs: Danh sách vector chuyển động tuyệt đối (half-pel).
+        q_y: Hệ số lượng tử kênh Y ``(16, 16)``.
+        q_cb: Hệ số lượng tử kênh Cb ``(4, 16)``.
+        q_cr: Hệ số lượng tử kênh Cr ``(4, 16)``.
+        qp: Tham số lượng tử hóa.
+        mb_r: Chỉ số hàng Macroblock.
+        mb_c: Chỉ số cột Macroblock.
+        rec_y: Mặt phẳng Y tái tạo trước lọc (cập nhật tại chỗ).
+        rec_cb: Mặt phẳng Cb tái tạo trước lọc (cập nhật tại chỗ).
+        rec_cr: Mặt phẳng Cr tái tạo trước lọc (cập nhật tại chỗ).
+        ref: Khung tham chiếu trong DPB (bắt buộc với MB Inter).
+
+    Returns:
+        Cặp ``(pred_y, res_y)`` phục vụ gỡ lỗi và trực quan hóa.
+
+    Raises:
+        DvidFormatError: Nếu MB thuộc chế độ Inter nhưng chưa có khung tham chiếu trong DPB.
     """
     r, c, rc, cc = mb_r * 16, mb_c * 16, mb_r * 8, mb_c * 8
     if mode in INTRA_MODES:
@@ -224,7 +308,21 @@ def reconstruct_macroblock(mode, intra_modes_y, intra_mode_c, mvs, q_y, q_cb, q_
 
 
 def apply_loop_filter_and_store(rec_y, rec_cb, rec_cr, mb_modes, mv_grid, cbf_grid, qp, use_deblocking):
-    """Cuối vòng tái tạo (dùng chung): Deblocking -> mặt phẳng half-pel -> khung DPB mới."""
+    """Áp dụng lọc khử khối trong vòng lặp (nếu bật) và dựng mặt phẳng half-pel lưu DPB.
+
+    Args:
+        rec_y: Mặt phẳng Y tái tạo trước lọc.
+        rec_cb: Mặt phẳng Cb tái tạo trước lọc.
+        rec_cr: Mặt phẳng Cr tái tạo trước lọc.
+        mb_modes: Bản đồ chế độ từng Macroblock.
+        mv_grid: Lưới vector chuyển động half-pel.
+        cbf_grid: Lưới cờ ``CBF`` của các khối ``4x4`` độ sáng.
+        qp: Tham số lượng tử hóa.
+        use_deblocking: Bật/tắt bộ lọc khử khối thích nghi.
+
+    Returns:
+        Khung tham chiếu mới :class:`_RefFrame` chứa 4 mặt phẳng half-pel và Y, Cb, Cr sau lọc.
+    """
     if use_deblocking:
         y_f, cb_f, cr_f = deblock_frame(rec_y, rec_cb, rec_cr, mb_modes, mv_grid, cbf_grid, qp)
     else:
@@ -234,6 +332,8 @@ def apply_loop_filter_and_store(rec_y, rec_cb, rec_cr, mb_modes, mv_grid, cbf_gr
 
 @dataclass
 class _RefFrame:
+    """Khung tham chiếu lưu trong DPB gồm 4 mặt phẳng half-pel độ sáng và Cb, Cr sau lọc."""
+
     planes: np.ndarray  # (4, H, W) uint8
     y: np.ndarray
     cb: np.ndarray
@@ -255,17 +355,43 @@ class _MBSyntax:
 
 
 def _psnr(a: np.ndarray, b: np.ndarray) -> float:
+    """Tính chỉ số PSNR (dB) giữa hai mảng ảnh ``uint8``.
+
+    Args:
+        a: Mảng ảnh gốc.
+        b: Mảng ảnh tái tạo.
+
+    Returns:
+        Giá trị PSNR tính bằng dB (``+inf`` nếu khớp hoàn toàn).
+    """
     mse = float(np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2))
     return float("inf") if mse == 0 else 10.0 * np.log10(255.0**2 / mse)
 
 
 def _ssim(a: np.ndarray, b: np.ndarray) -> float:
+    """Tính chỉ số SSIM giữa hai mảng ảnh độ chói bằng ``skimage``.
+
+    Args:
+        a: Mảng ảnh gốc.
+        b: Mảng ảnh tái tạo.
+
+    Returns:
+        Giá trị SSIM trung bình.
+    """
     from skimage.metrics import structural_similarity
 
     return float(structural_similarity(a, b, data_range=255, gaussian_weights=True, sigma=1.5, use_sample_covariance=False))
 
 
 def _cbf_from_qy(q_y: np.ndarray) -> np.ndarray:
+    """Xác định cờ ``CBF`` (có hệ số khác 0) cho 16 khối ``4x4`` độ sáng của một MB.
+
+    Args:
+        q_y: Mảng hệ số lượng tử hóa độ chói ``(16, 16)``.
+
+    Returns:
+        Mảng boolean độ dài 16 đánh dấu các khối có hệ số khác ``0``.
+    """
     return np.any(q_y != 0, axis=1)
 
 
@@ -273,15 +399,24 @@ def _cbf_from_qy(q_y: np.ndarray) -> np.ndarray:
 # Encoder
 # =============================================================================
 class HybridVideoEncoder:
-    """Điều phối TV1 + TV2 + Rate Control, thực hiện vòng tái tạo DPB.
+    """Bộ mã hóa video lai H.264-lite điều phối toàn chuỗi DSP và vòng tái tạo DPB.
 
-    encode(frames_rgb) -> (bytes .dvid, list[FrameDebugInfo]).
-    Sau khi chạy: `recon_frames` chứa (y, cb, cr) đã lọc của từng frame (nội dung DPB),
-    `stats` chứa thống kê bit/thời gian phục vụ báo cáo.
+    Sau khi gọi :meth:`encode`, ``recon_frames`` lưu danh sách ``(y, cb, cr)`` đã lọc
+    của từng khung (trạng thái DPB) và ``stats`` lưu thống kê bit/thời gian.
     """
 
     def __init__(self, config: CodecConfig | None = None, bitstream_profile: str = "optimized",
                  collect_debug: bool = True):
+        """Khởi tạo bộ mã hóa với cấu hình codec và hồ sơ định dạng ``.dvid``.
+
+        Args:
+            config: Đối tượng :class:`CodecConfig` (dùng mặc định nếu ``None``).
+            bitstream_profile: Hồ sơ bitstream (``"optimized"`` hoặc ``"plan"``).
+            collect_debug: Có lưu đầy đủ mảng trung gian trong ``FrameDebugInfo`` hay không.
+
+        Raises:
+            ValueError: Nếu ``bitstream_profile`` không hợp lệ.
+        """
         self.config = config or CodecConfig()
         if bitstream_profile not in BITSTREAM_PROFILES:
             raise ValueError(f"bitstream_profile phải thuộc {list(BITSTREAM_PROFILES)}")
@@ -292,6 +427,18 @@ class HybridVideoEncoder:
 
     # ---- vòng lặp chính ------------------------------------------------------
     def encode(self, frames_rgb, progress=None) -> tuple[bytes, list[FrameDebugInfo]]:
+        """Mã hóa chuỗi khung hình RGB thành luồng byte ``.dvid`` và thông tin gỡ lỗi.
+
+        Args:
+            frames_rgb: Chuỗi khung hình RGB ``(H, W, 3)`` kiểu ``uint8``.
+            progress: Hàm callback tùy chọn ``progress(done, total)`` cập nhật tiến trình.
+
+        Returns:
+            Cặp ``(bitstream_bytes, debug_infos)``.
+
+        Raises:
+            ValueError: Nếu danh sách khung rỗng hoặc kích thước các khung không đồng nhất.
+        """
         frames = list(frames_rgb)
         if not frames:
             raise ValueError("Không có frame nào để mã hóa")
@@ -355,6 +502,22 @@ class HybridVideoEncoder:
 
     # ---- 1 frame ---------------------------------------------------------------
     def _encode_frame(self, idx, ftype, qp, y, cb, cr, ref, orig_h, orig_w):
+        """Mã hóa một khung hình I hoặc P, thực hiện lọc vòng lặp và cập nhật DPB.
+
+        Args:
+            idx: Chỉ số thứ tự khung hình.
+            ftype: Loại khung hình (``"I"`` hoặc ``"P"``).
+            qp: Tham số lượng tử hóa áp dụng cho khung hình.
+            y: Mặt phẳng độ chói gốc đã đệm biên bội 16.
+            cb: Mặt phẳng sắc độ Cb gốc đã đệm biên.
+            cr: Mặt phẳng sắc độ Cr gốc đã đệm biên.
+            ref: Khung tham chiếu gần nhất trong DPB (hoặc ``None`` với khung I đầu).
+            orig_h: Chiều cao gốc của video.
+            orig_w: Chiều rộng gốc của video.
+
+        Returns:
+            Bộ bốn ``(chunk_bytes, debug_info, new_ref, frame_stats)``.
+        """
         cfg = self.config
         h, w = y.shape
         mbr, mbc = h // 16, w // 16
@@ -375,7 +538,7 @@ class HybridVideoEncoder:
                         y, cb, cr, ref.planes, ref.cb, ref.cr, rec_y, rec_cb, rec_cr,
                         mv_grid, mb_r, mb_c, qp, cfg,
                     )
-                    mv_grid[mb_r, mb_c] = 0  # TV2 có thể ghi tạm; trả về đúng trạng thái Decoder
+                    mv_grid[mb_r, mb_c] = 0  # Khôi phục trạng thái Decoder trước khi suy MV/MVD chính thức.
                 s = self._to_syntax(mb, ftype, mv_grid, mb_r, mb_c)
                 pred_y, _ = reconstruct_macroblock(
                     s.mode, s.intra_modes_y, s.intra_mode_c, s.mvs, s.q_y, s.q_cb, s.q_cr, qp,
@@ -420,7 +583,22 @@ class HybridVideoEncoder:
 
     # ---- MB intra (I-frame) --------------------------------------------------
     def _encode_intra_mb(self, y, cb, cr, rec_y, rec_cb, rec_cr, mb_r, mb_c, qp) -> MacroblockData:
-        """Chọn I_16x16 hay I_8x8 theo J = D + lambda*R, chọn mode chroma theo SAD(Cb)+SAD(Cr)."""
+        """Chọn ``I_16x16`` hay ``I_8x8`` theo ``J = D + lambda * R`` và hướng chroma chung theo SAD.
+
+        Args:
+            y: Mặt phẳng độ chói gốc.
+            cb: Mặt phẳng sắc độ Cb gốc.
+            cr: Mặt phẳng sắc độ Cr gốc.
+            rec_y: Mặt phẳng độ chói tái tạo nhân quả hiện hành.
+            rec_cb: Mặt phẳng sắc độ Cb tái tạo nhân quả hiện hành.
+            rec_cr: Mặt phẳng sắc độ Cr tái tạo nhân quả hiện hành.
+            mb_r: Chỉ số hàng Macroblock.
+            mb_c: Chỉ số cột Macroblock.
+            qp: Tham số lượng tử hóa.
+
+        Returns:
+            Đối tượng :class:`MacroblockData` chứa chế độ và hệ số lượng tử hóa.
+        """
         r, c, rc, cc = mb_r * 16, mb_c * 16, mb_r * 8, mb_c * 8
         lam = 0.85 * 2 ** ((qp - 12) / 3.0)
         cy = y[r : r + 16, c : c + 16]
@@ -468,6 +646,21 @@ class HybridVideoEncoder:
 
     # ---- chuẩn hóa dữ liệu MB thành cú pháp bitstream -------------------------
     def _to_syntax(self, mb: MacroblockData, ftype, mv_grid, mb_r, mb_c) -> _MBSyntax:
+        """Chuẩn hóa kết quả chọn chế độ thành phần tử cú pháp thực tế ghi ra bitstream.
+
+        Args:
+            mb: Dữ liệu Macroblock do tầng chọn chế độ trả về.
+            ftype: Loại khung hình (``"I"`` hoặc ``"P"``).
+            mv_grid: Lưới vector chuyển động half-pel hiện hành.
+            mb_r: Chỉ số hàng Macroblock.
+            mb_c: Chỉ số cột Macroblock.
+
+        Returns:
+            Đối tượng :class:`_MBSyntax` đã kẹp hệ số và suy lại ``(mvs, mvds)``.
+
+        Raises:
+            ValueError: Nếu chế độ MB hoặc hướng Intra không hợp lệ với loại khung.
+        """
         mode = MBMode(int(mb.mode))
         if ftype == "I" and mode not in (MBMode.I_16x16, MBMode.I_8x8):
             raise ValueError(f"I-frame chỉ chứa I_16x16/I_8x8, nhận {mode.name}")
@@ -491,6 +684,15 @@ class HybridVideoEncoder:
 
     # ---- ghi bitstream của 1 frame ---------------------------------------------
     def _write_payload(self, ftype, syntax: list[_MBSyntax]):
+        """Mã hóa RLE + Canonical Huffman và tuần tự hóa toàn bộ payload của một khung hình.
+
+        Args:
+            ftype: Loại khung hình (``"I"`` hoặc ``"P"``).
+            syntax: Danh sách :class:`_MBSyntax` của toàn bộ Macroblock trong khung.
+
+        Returns:
+            Cặp ``(payload_bytes, bit_stats)``.
+        """
         rle = []
         freq: Counter = Counter()
         for s in syntax:
@@ -522,6 +724,13 @@ class HybridVideoEncoder:
                              frame_header_bits=FRAME_HEADER_BYTES * 8, huffman_symbols=huff.num_symbols)
 
     def _write_mb_header(self, w: BitWriter, ftype: str, s: _MBSyntax) -> None:
+        """Ghi phần tiêu đề cú pháp của một Macroblock (chế độ, MVD hoặc hướng Intra).
+
+        Args:
+            w: Bộ ghi bit :class:`BitWriter`.
+            ftype: Loại khung hình (``"I"`` hoặc ``"P"``).
+            s: Phần tử cú pháp :class:`_MBSyntax`.
+        """
         if ftype == "I":
             w.write_ue(int(s.mode))
         else:
@@ -544,6 +753,18 @@ class HybridVideoEncoder:
 # Decoder
 # =============================================================================
 def _read_block(reader: BitReader, huff: CanonicalHuffmanCodec) -> np.ndarray:
+    """Đọc một khối ``4x4`` (cờ ``CBF`` + ký hiệu Huffman RLE) về mảng 16 hệ số ``int32``.
+
+    Args:
+        reader: Bộ đọc bit :class:`BitReader`.
+        huff: Bảng mã Canonical Huffman của khung hình hiện tại.
+
+    Returns:
+        Mảng 16 hệ số ``(16,)`` kiểu ``int32``.
+
+    Raises:
+        DvidFormatError: Nếu chuỗi RLE vượt quá 16 hệ số.
+    """
     out = np.zeros(16, dtype=np.int32)
     if reader.read_bit() == 0:
         return out
@@ -567,13 +788,30 @@ class HybridVideoDecoder:
     """
 
     def __init__(self, collect_debug: bool = True):
+        """Khởi tạo bộ giải mã độc lập ``.dvid``.
+
+        Args:
+            collect_debug: Có lưu đầy đủ mảng trung gian trong ``FrameDebugInfo`` hay không.
+        """
         self.collect_debug = collect_debug
         self.decoded_frames: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
         self.header: DvidHeader | None = None
         self.stats: dict = {}
 
     def decode(self, data: bytes, reference_frames=None, progress=None):
-        """reference_frames (tùy chọn): list RGB gốc để tính PSNR/SSIM trong FrameDebugInfo."""
+        """Giải mã luồng byte ``.dvid`` thành danh sách khung hình RGB và dữ liệu gỡ lỗi.
+
+        Args:
+            data: Toàn bộ dữ liệu byte của tệp ``.dvid``.
+            reference_frames: Danh sách khung RGB gốc tùy chọn để tính PSNR/SSIM.
+            progress: Hàm callback tùy chọn ``progress(done, total)`` cập nhật tiến trình.
+
+        Returns:
+            Cặp ``(frames_rgb, debug_infos)``.
+
+        Raises:
+            DvidFormatError: Nếu header, CRC32, độ dài payload hoặc cú pháp khung không hợp lệ.
+        """
         t0 = time.perf_counter()
         hdr = parse_file_header(data)
         self.header = hdr
@@ -655,6 +893,19 @@ class HybridVideoDecoder:
 
     @staticmethod
     def _read_mb_header(reader: BitReader, ftype: str, remap: bool):
+        """Đọc phần tiêu đề cú pháp của một Macroblock từ bitstream.
+
+        Args:
+            reader: Bộ đọc bit :class:`BitReader`.
+            ftype: Loại khung hình (``"I"`` hoặc ``"P"``).
+            remap: Có ánh xạ lại mã chế độ P-frame (hồ sơ ``optimized``) hay không.
+
+        Returns:
+            Bộ bốn ``(mode, intra_modes_y, intra_mode_c, mvds)``.
+
+        Raises:
+            DvidFormatError: Nếu mã chế độ MB không hợp lệ với loại khung hình.
+        """
         code = reader.read_ue()
         if ftype == "I":
             if code not in (0, 1):

@@ -1,4 +1,4 @@
-"""Motion compensation and Median MVP prediction (Member 2)."""
+"""Bù chuyển động đa pha và dự đoán trung vị vector nhân quả (Median MVP)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,16 @@ import numpy as np
 
 
 def _get_subblock_mv(mv_grid: np.ndarray, sr: int, sc: int) -> tuple[int, int]:
-    """Read (mv_x, mv_y) from mv_grid using global 8x8 sub-block coordinates."""
+    """Đọc vector ``(mv_x, mv_y)`` từ ``mv_grid`` theo tọa độ khối con ``8x8`` toàn cục.
+
+    Args:
+        mv_grid: Lưới vector chuyển động ``(mb_rows, mb_cols, 4, 2)`` kiểu ``int16``.
+        sr: Chỉ số hàng của khối con ``8x8`` trên toàn khung hình.
+        sc: Chỉ số cột của khối con ``8x8`` trên toàn khung hình.
+
+    Returns:
+        Cặp ``(mv_x, mv_y)`` dạng ``int`` theo đơn vị half-pel.
+    """
     mb_r = sr // 2
     mb_c = sc // 2
     sub_idx = (sr % 2) * 2 + (sc % 2)
@@ -20,16 +29,16 @@ def predict_mvp(
     mb_c: int,
     sub_idx: int,
 ) -> tuple[np.int16, np.int16]:
-    """Predict Motion Vector Predictor (mvp_x, mvp_y) using causal median of A, B, C/D.
+    """Dự đoán vector ``(mvp_x, mvp_y)`` bằng trung vị nhân quả từ các khối lân cận A, B, C/D.
 
     Args:
-        mv_grid: Array of shape (mb_rows, mb_cols, 4, 2), dtype int16 (half-pel units).
-        mb_r: Macroblock row index.
-        mb_c: Macroblock column index.
-        sub_idx: Sub-block 8x8 index in Z-scan order (0..3).
+        mv_grid: Mảng lưới vector ``(mb_rows, mb_cols, 4, 2)`` kiểu ``int16`` (đơn vị half-pel).
+        mb_r: Chỉ số hàng của Macroblock hiện tại.
+        mb_c: Chỉ số cột của Macroblock hiện tại.
+        sub_idx: Chỉ số khối con ``8x8`` theo thứ tự quét Z-scan (``0..3``).
 
     Returns:
-        Tuple (mvp_x, mvp_y) as np.int16.
+        Bộ ``(mvp_x, mvp_y)`` kiểu ``np.int16``.
     """
     _, mb_cols, _, _ = mv_grid.shape
     total_sc = mb_cols * 2
@@ -39,19 +48,19 @@ def predict_mvp(
 
     neighbors: list[tuple[int, int]] = []
 
-    # A: Left
+    # A: lân cận trái.
     if sc > 0:
         neighbors.append(_get_subblock_mv(mv_grid, sr, sc - 1))
 
-    # B: Top
+    # B: lân cận trên.
     if sr > 0:
         neighbors.append(_get_subblock_mv(mv_grid, sr - 1, sc))
 
-    # C: Top-Right (unavailable if out of right boundary or sub_idx == 3 whose right MB is not yet coded)
+    # C: lân cận trên-phải (không hợp lệ khi vượt biên phải hoặc sub_idx == 3 chưa mã MB phải).
     if sr > 0 and (sc + 1) < total_sc and sub_idx != 3:
         neighbors.append(_get_subblock_mv(mv_grid, sr - 1, sc + 1))
     elif sr > 0 and sc > 0:
-        # Fallback to D: Top-Left
+        # Dự phòng bằng D: lân cận trên-trái.
         neighbors.append(_get_subblock_mv(mv_grid, sr - 1, sc - 1))
 
     if not neighbors:
@@ -74,19 +83,19 @@ def compensate_luma_block(
     mv_x: int | np.integer,
     mv_y: int | np.integer,
 ) -> np.ndarray:
-    """Extract a motion-compensated Luma prediction block from half-pel planes.
+    """Trích xuất khối dự đoán độ chói (Luma) bù chuyển động từ 4 mặt phẳng half-pel.
 
     Args:
-        planes: Half-pel reference planes of shape (4, H, W), dtype uint8.
-            Phase index: 0=(0,0), 1=(0.5,0), 2=(0,0.5), 3=(0.5,0.5).
-        r: Top-left row coordinate of the target block.
-        c: Top-left column coordinate of the target block.
-        size: Block size (16 or 8).
-        mv_x: Horizontal motion vector in half-pel units.
-        mv_y: Vertical motion vector in half-pel units.
+        planes: Bốn mặt phẳng tham chiếu half-pel ``(4, H, W)`` kiểu ``uint8``.
+            Chỉ số pha: ``0=(0,0)``, ``1=(0.5,0)``, ``2=(0,0.5)``, ``3=(0.5,0.5)``.
+        r: Tọa độ hàng góc trên-trái của khối đích.
+        c: Tọa độ cột góc trên-trái của khối đích.
+        size: Kích thước khối vuông (``16`` hoặc ``8``).
+        mv_x: Thành phần ngang của vector chuyển động (đơn vị half-pel).
+        mv_y: Thành phần dọc của vector chuyển động (đơn vị half-pel).
 
     Returns:
-        Predicted Luma block of shape (size, size), dtype uint8.
+        Khối dự đoán độ chói ``(size, size)`` kiểu ``uint8``.
     """
     _, h, w = planes.shape
     mv_x_int = int(mv_x)
@@ -109,18 +118,18 @@ def compensate_chroma_block(
     mv_x: int | np.integer,
     mv_y: int | np.integer,
 ) -> np.ndarray:
-    """Extract a motion-compensated Chroma (4:2:0) block via 1/4-pixel bilinear interpolation.
+    """Trích xuất khối dự đoán sắc độ (4:2:0) bằng nội suy song tuyến ``1/4`` điểm ảnh.
 
     Args:
-        ref_c: Reconstructed Chroma reference plane of shape (H//2, W//2), dtype uint8.
-        r_c: Top-left row coordinate in Chroma plane.
-        c_c: Top-left column coordinate in Chroma plane.
-        size_c: Chroma block size (8 or 4).
-        mv_x: Luma horizontal motion vector in half-pel units (1/4-pel in Chroma).
-        mv_y: Luma vertical motion vector in half-pel units (1/4-pel in Chroma).
+        ref_c: Mặt phẳng sắc độ tham chiếu tái tạo ``(H//2, W//2)`` kiểu ``uint8``.
+        r_c: Tọa độ hàng góc trên-trái trên mặt phẳng sắc độ.
+        c_c: Tọa độ cột góc trên-trái trên mặt phẳng sắc độ.
+        size_c: Kích thước khối sắc độ (``8`` hoặc ``4``).
+        mv_x: Vector ngang của kênh độ chói đơn vị half-pel (``1/4`` pixel trên sắc độ).
+        mv_y: Vector dọc của kênh độ chói đơn vị half-pel (``1/4`` pixel trên sắc độ).
 
     Returns:
-        Predicted Chroma block of shape (size_c, size_c), dtype uint8.
+        Khối dự đoán sắc độ ``(size_c, size_c)`` kiểu ``uint8``.
     """
     hc, wc = ref_c.shape
     mv_x_int = int(mv_x)

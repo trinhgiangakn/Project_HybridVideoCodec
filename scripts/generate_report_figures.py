@@ -1,17 +1,17 @@
-"""Generate all 6 DSP report figures (Member 2 / Phùng Minh Hiếu).
+"""Sinh 6 biểu đồ độ phân giải cao (300 DPI) cho báo cáo đồ án DSP.
 
-Reads JSON/CSV outputs from ``hvc/benchmark.py`` and runs targeted DSP probes
-to save 6 high-DPI (300 DPI) PNG figures into ``report_figures/``:
-    - ``fig1_rd_curves_hybrid_vs_mjpeg.png``: R-D curves (PSNR-Y vs kbps) for each sequence
-    - ``fig2_bd_rate_psnr_summary.png``: BD-Rate (%) and BD-PSNR (dB) summary across sequences
-    - ``fig3_me_speed_and_search_pts.png``: FPS and average ``search_pts`` comparison across
-      Full Search, Diamond Search, and 2D-FFT Phase Correlation
-    - ``fig4_fft_corr_surface.png``: 2D-FFT Phase Correlation surface (2D heatmap, 3D surface,
-      and reference/current displacement crop with PSR metric)
-    - ``fig5_cbr_vbv_rate_control.png``: CBR VBV rate control tracking (bitrate/frame,
-      cumulative average bitrate, QP evolution, and VBV buffer fullness)
-    - ``fig6_dsp_visualizations.png``: DSP frame inspector (Quiver MV field, MBMode map,
-      and before/after In-loop Adaptive Deblocking Filter with difference heatmap)
+Đọc dữ liệu JSON/CSV xuất từ ``hvc/benchmark.py`` và chạy các phép đo DSP mục tiêu
+để lưu 6 ảnh PNG vào thư mục ``report_figures/``:
+    - ``fig1_rd_curves_hybrid_vs_mjpeg.png``: Đường cong R-D (PSNR-Y theo kbps) cho từng chuỗi.
+    - ``fig2_bd_rate_psnr_summary.png``: Tổng hợp BD-Rate (%) và BD-PSNR (dB) trên các chuỗi.
+    - ``fig3_me_speed_and_search_pts.png``: So sánh tốc độ FPS và ``search_pts`` trung bình
+      giữa Full Search, Diamond Search và 2D-FFT Phase Correlation.
+    - ``fig4_fft_corr_surface.png``: Bề mặt tương quan pha 2D-FFT (bản đồ nhiệt 2D, bề mặt 3D
+      và ảnh cắt vùng tìm kiếm kèm chỉ số PSR).
+    - ``fig5_cbr_vbv_rate_control.png``: Theo dõi điều khiển tốc độ CBR VBV (bitrate theo khung,
+      bitrate trung bình tích lũy, diễn biến QP và mức đầy bộ đệm VBV).
+    - ``fig6_dsp_visualizations.png``: Trực quan hóa nội khung DSP (trường vector chuyển động MV,
+      bản đồ MBMode và so sánh trước/sau bộ lọc khử khối thích nghi kèm bản đồ sai khác).
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-# Ensure package root is importable when invoked as a standalone script
+# Bảo đảm thư mục gốc dự án nằm trong sys.path khi chạy độc lập.
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
@@ -56,11 +56,11 @@ DEFAULT_CBR_JSON = _PROJECT_ROOT / "results" / "cbr_vbv_trace.json"
 DEFAULT_OUT_DIR = _PROJECT_ROOT / "report_figures"
 
 _PALETTE = {
-    "hybrid": "#0284C7",   # deep sky blue
-    "mjpeg": "#DC2626",    # crimson
-    "full": "#64748B",     # slate
-    "diamond": "#0284C7",  # blue
-    "fft": "#16A34A",      # green
+    "hybrid": "#0284C7",   # Xanh dương đậm (Hybrid .dvid)
+    "mjpeg": "#DC2626",    # Đỏ thẫm (MJPEG đối chứng)
+    "full": "#64748B",     # Xám đá (Full Search)
+    "diamond": "#0284C7",  # Xanh dương (Diamond Search)
+    "fft": "#16A34A",      # Xanh lá (2D-FFT Phase Corr)
     "y_bar": "#2563EB",
     "yuv_bar": "#0EA5E9",
     "grid": "#CBD5E1",
@@ -68,6 +68,7 @@ _PALETTE = {
 
 
 def _configure_matplotlib() -> None:
+    """Cấu hình kiểu chữ, màu sắc, lưới và độ tương phản mặc định cho Matplotlib."""
     plt.rcParams.update(
         {
             "font.family": "DejaVu Sans",
@@ -92,7 +93,18 @@ def load_benchmark_data(
     json_path: Path = DEFAULT_BENCHMARK_JSON,
     csv_path: Path | None = DEFAULT_BENCHMARK_CSV,
 ) -> list[dict[str, Any]]:
-    """Load sequence benchmark records from JSON (preferred) or flat CSV fallback."""
+    """Đọc kết quả benchmark theo từng chuỗi từ tệp JSON (ưu tiên) hoặc CSV dự phòng.
+
+    Args:
+        json_path: Đường dẫn tới tệp ``benchmark_results.json``.
+        csv_path: Đường dẫn tới tệp ``benchmark_results.csv`` dự phòng (có thể là ``None``).
+
+    Returns:
+        Danh sách dict chứa thông tin và các điểm đo R-D của từng chuỗi video.
+
+    Raises:
+        FileNotFoundError: Nếu không tìm thấy cả tệp JSON lẫn tệp CSV.
+    """
     if json_path.exists():
         raw = json.loads(json_path.read_text(encoding="utf-8"))
         return list(raw.get("sequences", []))
@@ -142,6 +154,14 @@ def load_benchmark_data(
 
 
 def _parse_opt_float(value: str | None) -> float | None:
+    """Chuyển chuỗi số thực tùy chọn sang ``float``, trả về ``None`` nếu rỗng.
+
+    Args:
+        value: Chuỗi giá trị đọc từ CSV hoặc ``None``.
+
+    Returns:
+        Giá trị ``float`` tương ứng, hoặc ``None`` khi chuỗi rỗng/không tồn tại.
+    """
     if value is None or value.strip() == "":
         return None
     return float(value)
@@ -153,12 +173,22 @@ def _measure_me_search_pts(
     use_halfpel: bool = True,
     qp: int = 26,
 ) -> dict[str, dict[str, float]]:
-    """Measure encode FPS, PSNR-Y, and average ``search_pts`` per 16x16 MB for 3 ME algos."""
+    """Đo FPS mã hóa, PSNR-Y và số điểm tìm kiếm trung bình mỗi MB 16×16 cho 3 thuật toán ME.
+
+    Args:
+        frames: Chuỗi khung hình RGB đầu vào.
+        search_range: Bán kính tìm kiếm chuyển động (pixel).
+        use_halfpel: Có bật tinh chỉnh half-pel hay không.
+        qp: Tham số lượng tử hóa cố định khi mã hóa đo lường.
+
+    Returns:
+        Dict ánh xạ tên thuật toán (``"full"``, ``"diamond"``, ``"fft"``) sang các chỉ số đo được.
+    """
     algos = ("full", "diamond", "fft")
     y_frames = [rgb_to_ycbcr420(f)[0] for f in frames]
     results: dict[str, dict[str, float]] = {}
 
-    # Warm up Numba JIT paths before timing
+    # Làm nóng JIT Numba trước khi bấm giờ để tránh nhiễu thời gian biên dịch lần đầu.
     if len(y_frames) >= 2:
         w_planes = build_halfpel_planes(y_frames[0])
         w_blk = y_frames[1][:16, :16]
@@ -166,7 +196,7 @@ def _measure_me_search_pts(
         diamond_search_block(w_blk, w_planes, 0, 0, 16, search_range, 0, 0, 1.0, use_halfpel)
         fft_phase_corr_block(w_blk, w_planes, 0, 0, 16, search_range, (0, 0), 1.0, use_halfpel)
 
-    # Measure average search_pts on consecutive frame pairs (16x16 blocks)
+    # Thống kê số điểm kiểm tra (search_pts) trung bình trên các cặp khung liên tiếp.
     pts_by_algo: dict[str, list[int]] = {a: [] for a in algos}
     lam_motion = float(np.sqrt(0.85 * (2.0 ** ((qp - 12) / 3.0))))
     pair_limit = min(len(y_frames) - 1, 8)
@@ -225,7 +255,19 @@ def _pchip_bd_rate_only(
     rates_test: Sequence[float],
     psnrs_test: Sequence[float],
 ) -> float | None:
-    """Compute BD-Rate (%) over overlapping PSNR range even when bitrates do not overlap."""
+    """Tính BD-Rate (%) trên miền PSNR giao nhau bằng nội suy đơn điệu PCHIP.
+
+    Dùng làm phương án bổ sung khi hai đường cong giao nhau theo PSNR nhưng không giao theo bitrate.
+
+    Args:
+        rates_ref: Chuỗi bitrate của bộ mã hóa tham chiếu (kbps).
+        psnrs_ref: Chuỗi PSNR của bộ mã hóa tham chiếu (dB).
+        rates_test: Chuỗi bitrate của bộ mã hóa cần đánh giá (kbps).
+        psnrs_test: Chuỗi PSNR của bộ mã hóa cần đánh giá (dB).
+
+    Returns:
+        Giá trị BD-Rate (%, âm là tiết kiệm bit), hoặc ``None`` nếu không đủ điểm/không chồng lấn.
+    """
     from scipy.interpolate import PchipInterpolator
 
     if len(rates_ref) < 2 or len(rates_test) < 2:
@@ -253,7 +295,11 @@ def _pchip_bd_rate_only(
 
 
 def _ensure_bd_fields(sequences: Sequence[dict[str, Any]]) -> None:
-    """Fill missing BD-Rate fields from overlapping PSNR when JSON returned None."""
+    """Bổ sung các trường BD-Rate bị thiếu khi tệp JSON trả về ``None`` do lệch dải bitrate.
+
+    Args:
+        sequences: Danh sách dict dữ liệu các chuỗi benchmark được cập nhật trực tiếp.
+    """
     for seq in sequences:
         hyb = seq.get("hybrid_points", [])
         jpg = seq.get("mjpeg_points", [])
@@ -277,7 +323,15 @@ def plot_rd_curves(
     sequences: Sequence[dict[str, Any]],
     out_path: Path,
 ) -> Path:
-    """Plot R-D curves (PSNR-Y vs Bitrate kbps) comparing Hybrid .dvid vs MJPEG."""
+    """Vẽ và lưu biểu đồ đường cong Rate--Distortion (PSNR-Y theo bitrate kbps).
+
+    Args:
+        sequences: Danh sách dict dữ liệu benchmark của các chuỗi video.
+        out_path: Đường dẫn tệp PNG đầu ra.
+
+    Returns:
+        Đường dẫn tệp ảnh đã lưu.
+    """
     n = len(sequences)
     cols = 2 if n > 1 else 1
     rows = int(np.ceil(n / cols))
@@ -357,7 +411,15 @@ def plot_bd_summary(
     sequences: Sequence[dict[str, Any]],
     out_path: Path,
 ) -> Path:
-    """Plot BD-Rate (%) and BD-PSNR (dB) comparison bars across all sequences."""
+    """Vẽ biểu đồ cột tổng hợp BD-Rate (%) và BD-PSNR (dB) trên tất cả các chuỗi.
+
+    Args:
+        sequences: Danh sách dict dữ liệu benchmark của các chuỗi video.
+        out_path: Đường dẫn tệp PNG đầu ra.
+
+    Returns:
+        Đường dẫn tệp ảnh đã lưu.
+    """
     names = [s["sequence"].capitalize() for s in sequences]
     x = np.arange(len(names))
     w = 0.36
@@ -369,7 +431,7 @@ def plot_bd_summary(
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.8))
 
-    # Left: BD-Rate (%)
+    # Trái: BD-Rate (%)
     b1 = ax1.bar(x - w / 2, bd_rate_y, w, color="#16A34A", edgecolor="#14532D", lw=0.7, label="BD-Rate (Y)")
     b2 = ax1.bar(x + w / 2, bd_rate_yuv, w, color="#4ADE80", edgecolor="#14532D", lw=0.7, label="BD-Rate (YUV)")
     avg_r = float(np.mean(bd_rate_y)) if bd_rate_y else 0.0
@@ -391,7 +453,7 @@ def plot_bd_summary(
             offset = -0.025 * (ax1.get_ylim()[1] - ax1.get_ylim()[0]) if val < 0 else 0.02 * (ax1.get_ylim()[1] - ax1.get_ylim()[0])
             ax1.text(bar.get_x() + bar.get_width() / 2, val + offset, f"{val:+.1f}%", ha="center", va=va, fontsize=8)
 
-    # Right: BD-PSNR (dB)
+    # Phải: BD-PSNR (dB)
     has_bd_psnr = any(s.get("bd_psnr_y_db") is not None for s in sequences)
     if has_bd_psnr:
         p1 = ax2.bar(x - w / 2, bd_psnr_y, w, color=_PALETTE["y_bar"], edgecolor="#1E3A8A", lw=0.7, label="BD-PSNR (Y)")
@@ -418,7 +480,7 @@ def plot_bd_summary(
             y_pos = bar.get_height() + 0.16 if raw_v is not None else 0.22
             ax2.text(bar.get_x() + bar.get_width() / 2, y_pos, label, ha="center", va="bottom", fontsize=8, bbox=lbl_bbox)
     else:
-        # Show average PSNR-Y of Hybrid vs MJPEG at each sequence's lowest bitrate comparison
+        # Khi không có chồng lấn bitrate, hiển thị PSNR-Y trung bình để dễ đối chiếu.
         hyb_avg = [float(np.mean([p["psnr_y"] for p in s.get("hybrid_points", [])])) for s in sequences]
         jpg_avg = [float(np.mean([p["psnr_y"] for p in s.get("mjpeg_points", [])])) for s in sequences]
         ax2.bar(x - w / 2, hyb_avg, w, color=_PALETTE["hybrid"], edgecolor="#0C4A6E", lw=0.7, label="Hybrid Avg PSNR-Y")
@@ -445,7 +507,16 @@ def plot_me_comparison(
     out_path: Path,
     subtitle: str = "",
 ) -> Path:
-    """Plot encoding FPS (speedup) and average ``search_pts``/block for 3 ME algorithms."""
+    """Vẽ biểu đồ so sánh FPS mã hóa và số điểm kiểm tra trung bình cho 3 thuật toán ME.
+
+    Args:
+        me_stats: Dict số liệu đo được cho ``"full"``, ``"diamond"`` và ``"fft"``.
+        out_path: Đường dẫn tệp PNG đầu ra.
+        subtitle: Dòng phụ đề mô tả chuỗi dữ liệu và tham số thử nghiệm.
+
+    Returns:
+        Đường dẫn tệp ảnh đã lưu.
+    """
     order = ("full", "diamond", "fft")
     labels = ["Full Search\n(Vét cạn)", "Diamond Search\n(LDSP+SDSP)", "2D-FFT Phase\n(Hann+IFFT2)"]
     colors = [_PALETTE["full"], _PALETTE["diamond"], _PALETTE["fft"]]
@@ -459,7 +530,7 @@ def plot_me_comparison(
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.8))
 
-    # Left: Encode FPS
+    # Trái: Tốc độ mã hóa (FPS)
     bars1 = ax1.bar(x, fps_vals, width=0.55, color=colors, edgecolor="#0F172A", lw=0.8)
     ax1.set_xticks(x, labels)
     ax1.set_ylabel("Encode Speed (FPS)")
@@ -478,7 +549,7 @@ def plot_me_comparison(
         )
     ax1.set_ylim(0, max(fps_vals) * 1.28)
 
-    # Right: Average search_pts (log scale)
+    # Phải: Số điểm kiểm tra search_pts trung bình (thang log)
     bars2 = ax2.bar(x, pts_vals, width=0.55, color=colors, edgecolor="#0F172A", lw=0.8)
     ax2.set_yscale("log")
     ax2.set_xticks(x, labels)
@@ -515,11 +586,22 @@ def _load_or_measure_me(
     max_frames: int,
     qp: int,
 ) -> tuple[dict[str, dict[str, float]], str]:
+    """Đọc kết quả so sánh ME đã lưu hoặc chạy đo mới và ghi bộ nhớ đệm JSON.
+
+    Args:
+        me_json: Đường dẫn tệp bộ nhớ đệm JSON.
+        search_range: Bán kính tìm kiếm chuyển động (pixel).
+        max_frames: Số khung hình tối đa dùng để đo.
+        qp: Tham số lượng tử hóa cố định khi đo.
+
+    Returns:
+        Bộ ``(me_stats, subtitle)`` chứa số liệu đo và dòng mô tả chuỗi thử nghiệm.
+    """
     if me_json.exists():
         data = json.loads(me_json.read_text(encoding="utf-8"))
         return data["algorithms"], str(data.get("subtitle", ""))
 
-    # Prefer real foreman CIF (.y4m or .yuv) if present; otherwise generate synthetic 12-frame CIF sequence
+    # Ưu tiên chuỗi Foreman CIF thật nếu có sẵn; nếu không thì sinh chuỗi CIF tổng hợp.
     foreman = next(
         (p for p in (_PROJECT_ROOT / "data" / "foreman_cif.y4m", _PROJECT_ROOT / "data" / "foreman_cif.yuv") if p.exists()),
         None,
@@ -541,7 +623,14 @@ def _load_or_measure_me(
 
 
 def _load_sample_sequence(max_frames: int = 30) -> tuple[list[np.ndarray], float, str]:
-    """Load Foreman CIF if available, otherwise fall back to synthetic CIF sequence."""
+    """Nạp chuỗi Foreman CIF nếu tồn tại, nếu không thì tạo chuỗi CIF tổng hợp.
+
+    Args:
+        max_frames: Số khung hình tối đa cần nạp hoặc sinh.
+
+    Returns:
+        Bộ ``(frames, fps, label)`` gồm danh sách khung hình RGB, FPS và nhãn hiển thị.
+    """
     foreman = next(
         (
             p
@@ -564,13 +653,22 @@ def plot_fft_corr_surface(
     search_range: int = 16,
     qp: int = 26,
 ) -> Path:
-    """Plot 2D-FFT Phase Correlation surface (2D heatmap, 3D surface, and motion crop)."""
+    """Vẽ bề mặt tương quan pha 2D-FFT gồm bản đồ nhiệt 2D, đồ thị 3D và ảnh cắt vùng tìm kiếm.
+
+    Args:
+        out_path: Đường dẫn tệp PNG đầu ra.
+        search_range: Bán kính vùng quan tâm (ROI) quanh gốc dịch chuyển.
+        qp: Tham số QP dùng để tính hệ số Lagrange cho ước lượng chuyển động.
+
+    Returns:
+        Đường dẫn tệp ảnh đã lưu.
+    """
     frames, _fps, seq_label = _load_sample_sequence(max_frames=12)
     ref_y = rgb_to_ycbcr420(frames[4])[0]
     cur_y = rgb_to_ycbcr420(frames[6])[0]
     planes = build_halfpel_planes(ref_y)
 
-    # Pick a high-texture 16x16 macroblock with clear motion inside the frame
+    # Chọn một macroblock 16×16 giàu chi tiết và có chuyển động rõ rệt bên trong khung hình.
     h, w = cur_y.shape
     lam = float(np.sqrt(0.85 * (2.0 ** ((qp - 12) / 3.0))))
     best_score = -1.0
@@ -615,7 +713,7 @@ def plot_fft_corr_surface(
     cy = win_size // 2
     cx = win_size // 2
 
-    # Compute Peak-to-Sidelobe Ratio (PSR) inside valid ROI
+    # Tính tỷ số đỉnh trên búp phụ (PSR) trong vùng ROI hợp lệ.
     roi = corr_surface[cy - search_range : cy + search_range + 1, cx - search_range : cx + search_range + 1]
     peak_val = float(np.max(roi))
     flat_idx = int(np.argmax(roi))
@@ -633,9 +731,9 @@ def plot_fft_corr_surface(
     fig = plt.figure(figsize=(14.4, 4.9))
     gs = fig.add_gridspec(1, 3, width_ratios=[1.15, 1.25, 0.95], wspace=0.28)
 
-    # Panel 1: 2D correlation heatmap in displacement coordinates (dx, dy)
+    # Hình 1: Bản đồ nhiệt bề mặt tương quan 2D theo tọa độ dịch chuyển (dx, dy).
     ax1 = fig.add_subplot(gs[0, 0])
-    # Map surface so horizontal axis = dx = -(x - cx), vertical axis = dy = -(y - cy)
+    # Đảo trục để trục ngang là dx = -(x - cx) và trục dọc là dy = -(y - cy).
     disp_surf = np.flip(corr_surface)
     extent = [-cx - 0.5, cx + 0.5, cy + 0.5, -cy - 0.5]
     im = ax1.imshow(disp_surf, cmap="inferno", extent=extent, aspect="equal")
@@ -670,7 +768,7 @@ def plot_fft_corr_surface(
     ax1.set_ylabel("Dịch chuyển dọc dy (pixel)")
     ax1.legend(loc="lower right", fontsize=7.5, framealpha=0.85)
 
-    # Panel 2: 3D surface inside search ROI
+    # Hình 2: Bề mặt 3D bên trong vùng tìm kiếm ROI.
     ax2 = fig.add_subplot(gs[0, 1], projection="3d")
     dx_vals = np.arange(-search_range, search_range + 1)
     dy_vals = np.arange(-search_range, search_range + 1)
@@ -686,7 +784,7 @@ def plot_fft_corr_surface(
     ax2.view_init(elev=28, azim=-48)
     fig.colorbar(surf_plot, ax=ax2, fraction=0.032, pad=0.14, shrink=0.66)
 
-    # Panel 3: Reference search window with current block & MV arrow overlay
+    # Hình 3: Vùng tìm kiếm trên khung tham chiếu cùng khung gốc và mũi tên MV.
     ax3 = fig.add_subplot(gs[0, 2])
     pad = search_range
     rows = np.clip(np.arange(r - pad, r + 16 + pad), 0, h - 1)
@@ -745,6 +843,18 @@ def _load_or_run_cbr_trace(
     gop_size: int = 15,
     initial_qp: int = 26,
 ) -> dict[str, Any]:
+    """Đọc lịch sử điều khiển tốc độ CBR VBV đã lưu hoặc chạy mã hóa mới và ghi JSON.
+
+    Args:
+        cbr_json: Đường dẫn tệp JSON bộ nhớ đệm vết CBR.
+        target_bitrate_kbps: Bitrate mục tiêu (kbps).
+        max_frames: Số khung hình tối đa dùng để chạy thử.
+        gop_size: Kích thước chu kỳ GOP.
+        initial_qp: Giá trị QP khởi tạo.
+
+    Returns:
+        Dict chứa thông số cấu hình và danh sách thống kê theo từng khung hình.
+    """
     if cbr_json.exists():
         return json.loads(cbr_json.read_text(encoding="utf-8"))
 
@@ -807,7 +917,15 @@ def plot_cbr_vbv_rate_control(
     trace: dict[str, Any],
     out_path: Path,
 ) -> Path:
-    """Plot CBR VBV bitrate tracking, QP evolution, and virtual buffer fullness."""
+    """Vẽ biểu đồ bám bitrate CBR, diễn biến QP và mức đầy bộ đệm ảo VBV.
+
+    Args:
+        trace: Dict dữ liệu vết mã hóa CBR trả về từ ``_load_or_run_cbr_trace``.
+        out_path: Đường dẫn tệp PNG đầu ra.
+
+    Returns:
+        Đường dẫn tệp ảnh đã lưu.
+    """
     recs = trace["frames"]
     fidx = np.array([r["frame_idx"] for r in recs])
     ftypes = [r["frame_type"] for r in recs]
@@ -823,7 +941,7 @@ def plot_cbr_vbv_rate_control(
     fig = plt.figure(figsize=(12.6, 6.8))
     gs = fig.add_gridspec(2, 2, height_ratios=[1.15, 1.0], hspace=0.38, wspace=0.26)
 
-    # Top row (spanning both columns): Bitrate tracking
+    # Hàng trên (trải cả 2 cột): Bám bitrate tức thời và tích lũy.
     ax1 = fig.add_subplot(gs[0, :])
     bar_colors = ["#F97316" if t == "I" else "#38BDF8" for t in ftypes]
     ax1.bar(fidx, inst_kbps, width=0.68, color=bar_colors, alpha=0.65, edgecolor="#0F172A", lw=0.45)
@@ -842,7 +960,7 @@ def plot_cbr_vbv_rate_control(
     ax1.set_ylabel("Bitrate (kbps)")
     ax1.set_xticks(fidx[:: max(1, len(fidx) // 15)])
 
-    # Bottom-left: QP evolution
+    # Dưới trái: Diễn biến tham số lượng tử hóa QP.
     ax2 = fig.add_subplot(gs[1, 0])
     ax2.plot(fidx, qps, "-s", color="#7C3AED", lw=2.0, ms=4.5, label="QP sử dụng")
     ax2.scatter(fidx[i_mask], qps[i_mask], color="#F97316", s=62, zorder=5, edgecolor="#0F172A", lw=0.6, label="I-frame")
@@ -853,7 +971,7 @@ def plot_cbr_vbv_rate_control(
     ax2.set_ylim(max(0, int(qps.min()) - 4), min(51, int(qps.max()) + 4))
     ax2.legend(loc="best", fontsize=8.2)
 
-    # Bottom-right: VBV virtual buffer fullness
+    # Dưới phải: Mức đầy bộ đệm ảo VBV.
     ax3 = fig.add_subplot(gs[1, 1])
     ax3.fill_between(fidx, 0.0, vbv_kb, where=(vbv_kb >= 0), color="#FCA5A5", alpha=0.55, interpolate=True, label="Vượt ngân sách (d_t > 0)")
     ax3.fill_between(fidx, 0.0, vbv_kb, where=(vbv_kb < 0), color="#86EFAC", alpha=0.55, interpolate=True, label="Dư ngân sách (d_t < 0)")
@@ -881,7 +999,16 @@ def plot_dsp_visualizations(
     qp: int = 32,
     frame_idx: int = 5,
 ) -> Path:
-    """Plot DSP inspector panels: Quiver MV field, MBMode map, and before/after Deblocking."""
+    """Vẽ các khung trực quan hóa DSP gồm trường MV, bản đồ MBMode và lọc khử khối trước/sau.
+
+    Args:
+        out_path: Đường dẫn tệp PNG đầu ra.
+        qp: Tham số QP dùng khi mã hóa khung minh họa.
+        frame_idx: Chỉ số khung hình cần trích xuất để trực quan hóa.
+
+    Returns:
+        Đường dẫn tệp ảnh đã lưu.
+    """
     frames, fps, seq_label = _load_sample_sequence(max_frames=max(frame_idx + 2, 8))
     cfg = CodecConfig(
         gop_size=15,
@@ -909,10 +1036,10 @@ def plot_dsp_visualizations(
     fig = plt.figure(figsize=(14.4, 8.8))
     gs = fig.add_gridspec(2, 3, height_ratios=[1.15, 0.95], hspace=0.28, wspace=0.18)
 
-    # --- Top-left/mid (spanning cols 0..1? Better: split 2 top panels cleanly with nested gridspec) ---
+    # Hàng trên: Tách thành 2 khung con để căn đều tỷ lệ hiển thị.
     gs_top = gs[0, :].subgridspec(1, 2, wspace=0.14)
 
-    # Panel 1: Quiver Motion Vector Field
+    # Khung 1: Trường vector chuyển động (Quiver MV).
     ax_mv = fig.add_subplot(gs_top[0, 0])
     ax_mv.imshow(info.post_dbf_y, cmap="gray", vmin=0, vmax=255, alpha=0.82)
     xs, ys, us, vs, mags = [], [], [], [], []
@@ -960,7 +1087,7 @@ def plot_dsp_visualizations(
     ax_mv.set_xticks([])
     ax_mv.set_yticks([])
 
-    # Panel 2: MBMode Partition Map
+    # Khung 2: Bản đồ phân vùng chế độ Macroblock (MBMode).
     ax_mode = fig.add_subplot(gs_top[0, 1])
     group_map = np.zeros((mb_rows, mb_cols), dtype=np.int32)
     counts = [0, 0, 0, 0]  # SKIP, P_16x16, P_8x8, Intra
@@ -1004,7 +1131,7 @@ def plot_dsp_visualizations(
     ax_mode.set_xticks([])
     ax_mode.set_yticks([])
 
-    # --- Bottom row: Zoomed crop before/after Deblocking + |diff| heatmap ---
+    # Hàng dưới: Ảnh cắt phóng to trước/sau Deblocking và bản đồ nhiệt sai khác |Post - Pre|.
     diff_full = np.abs(info.post_dbf_y.astype(np.float64) - info.pre_dbf_y.astype(np.float64))
     crop_size = 96
     best_y0, best_x0, best_energy = h // 2 - crop_size // 2, w // 2 - crop_size // 2, -1.0
@@ -1019,7 +1146,7 @@ def plot_dsp_visualizations(
     post_crop = info.post_dbf_y[best_y0 : best_y0 + crop_size, best_x0 : best_x0 + crop_size]
     diff_crop = diff_full[best_y0 : best_y0 + crop_size, best_x0 : best_x0 + crop_size]
 
-    # Mark zoomed region on MV panel
+    # Đánh dấu vùng phóng to trực tiếp trên khung trường vector MV.
     ax_mv.add_patch(
         Rectangle((best_x0 - 0.5, best_y0 - 0.5), crop_size, crop_size, fill=False, edgecolor="#22C55E", lw=1.8, linestyle="--")
     )
@@ -1060,6 +1187,11 @@ def plot_dsp_visualizations(
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    """Khởi tạo bộ phân tích tham số dòng lệnh cho kịch bản sinh biểu đồ.
+
+    Returns:
+        Đối tượng ``ArgumentParser`` đã khai báo đầy đủ tùy chọn.
+    """
     p = argparse.ArgumentParser(description="Generate all 6 DSP report figures (R-D, BD-Rate, ME, FFT, CBR, DSP).")
     p.add_argument("--benchmark-json", type=Path, default=DEFAULT_BENCHMARK_JSON)
     p.add_argument("--benchmark-csv", type=Path, default=DEFAULT_BENCHMARK_CSV)
@@ -1076,6 +1208,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Điểm vào dòng lệnh sinh toàn bộ 6 biểu đồ PNG cho báo cáo.
+
+    Args:
+        argv: Danh sách đối số dòng lệnh tùy chọn (mặc định đọc ``sys.argv``).
+
+    Returns:
+        Mã thoát tiến trình (``0`` khi thành công).
+    """
     _configure_matplotlib()
     args = _build_parser().parse_args(argv)
 

@@ -1,13 +1,13 @@
-"""[TV3] Mã hóa nguồn Entropy: Exp-Golomb (ue/se), RLE 4x4 và Canonical Huffman.
+"""Mã hóa nguồn Entropy: Exp-Golomb (ue/se), RLE ``4x4`` và Canonical Huffman.
 
-Quy ước (mục 5.2 bản kế hoạch):
-  * Khối 4x4 toàn 0  -> chỉ 1 bit CBF = 0.
-  * Khối có hệ số   -> 1 bit CBF = 1, rồi chuỗi ký hiệu (run_zeros, level) đã gói
-                       sym = (run_zeros << 16) | (level + 32768), kết thúc bằng EOB = -1.
-  * Ký hiệu được mã bằng bảng Canonical Huffman riêng cho từng frame.
+Quy ước đóng gói:
+    - Khối ``4x4`` toàn 0 -> chỉ ghi 1 bit ``CBF = 0``.
+    - Khối có hệ số khác 0 -> ghi 1 bit ``CBF = 1``, chuỗi ký hiệu ``(run_zeros, level)``
+      dạng ``sym = (run_zeros << 16) | (level + 32768)``, kết thúc bằng ``EOB = -1``.
+    - Ký hiệu được mã hóa bằng bảng Canonical Huffman thích nghi riêng cho từng khung hình.
 
-Module này không import bitstream.py: các hàm encode/decode nhận bất kỳ đối tượng
-writer/reader nào có write_bits / read_bit / read_bits / peek_bits (duck typing).
+Module không phụ thuộc ``bitstream.py``: các hàm nhận bất kỳ đối tượng ``writer``/``reader``
+nào hỗ trợ ``write_bits`` / ``read_bit`` / ``read_bits`` / ``peek_bits``.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ LEVEL_OFFSET: int = 32768
 MAX_ABS_LEVEL: int = 32767
 MAX_RUN: int = 15
 
-TABLE_FORMAT_PLAN = "plan"  # K (uint16) + K cặp (symbol int32, code_len uint8) — đúng bản kế hoạch
+TABLE_FORMAT_PLAN = "plan"  # K (uint16) + K cặp (symbol int32, code_len uint8).
 TABLE_FORMAT_COMPACT = "compact"  # Bản gọn: số mã theo từng độ dài + ký hiệu mã bằng ue/se
 
 
@@ -30,7 +30,17 @@ TABLE_FORMAT_COMPACT = "compact"  # Bản gọn: số mã theo từng độ dài
 # Exp-Golomb
 # ----------------------------------------------------------------------------
 def ue_code(v: int) -> tuple[int, int]:
-    """Trả (code, số_bit) của ue(v). Ví dụ 0->'1', 1->'010', 2->'011', 3->'00100'."""
+    """Tính mã và số bit Exp-Golomb không dấu ``ue(v)`` (ví dụ ``0->'1'``, ``1->'010'``).
+
+    Args:
+        v: Số nguyên không âm cần mã hóa.
+
+    Returns:
+        Cặp ``(code, num_bits)``.
+
+    Raises:
+        ValueError: Nếu ``v < 0``.
+    """
     if v < 0:
         raise ValueError(f"ue(v) chỉ nhận v >= 0, nhận {v}")
     x = v + 1
@@ -39,33 +49,84 @@ def ue_code(v: int) -> tuple[int, int]:
 
 
 def se_to_ue(k: int) -> int:
-    """Ánh xạ số có dấu sang không dấu: 0->0, 1->1, -1->2, 2->3, -2->4..."""
+    """Ánh xạ số nguyên có dấu sang không dấu: ``0->0, 1->1, -1->2, 2->3, -2->4...``.
+
+    Args:
+        k: Số nguyên có dấu đầu vào.
+
+    Returns:
+        Số nguyên không dấu tương ứng cho ``ue(v)``.
+    """
     return 2 * k - 1 if k > 0 else -2 * k
 
 
 def ue_to_se(u: int) -> int:
+    """Ánh xạ ngược từ chỉ số Exp-Golomb không dấu ``u`` sang số nguyên có dấu.
+
+    Args:
+        u: Chỉ số không dấu ``ue``.
+
+    Returns:
+        Giá trị nguyên có dấu tương ứng.
+    """
     return (u + 1) // 2 if (u & 1) else -(u // 2)
 
 
 def ue_bit_length(v: int) -> int:
+    """Tính số bit của từ mã Exp-Golomb không dấu ``ue(v)``.
+
+    Args:
+        v: Số nguyên không âm.
+
+    Returns:
+        Độ dài từ mã tính bằng bit.
+    """
     return 2 * ((v + 1).bit_length() - 1) + 1
 
 
 def se_bit_length(k: int) -> int:
+    """Tính số bit của từ mã Exp-Golomb có dấu ``se(k)``.
+
+    Args:
+        k: Số nguyên có dấu.
+
+    Returns:
+        Độ dài từ mã tính bằng bit.
+    """
     return ue_bit_length(se_to_ue(k))
 
 
 def encode_ue(writer, v: int) -> None:
+    """Ghi một số nguyên không dấu ``v`` ra ``writer`` bằng mã Exp-Golomb ``ue(v)``.
+
+    Args:
+        writer: Đối tượng ghi bit hỗ trợ ``write_bits``.
+        v: Số nguyên không âm cần ghi.
+    """
     code, n = ue_code(int(v))
     writer.write_bits(code, n)
 
 
 def encode_se(writer, k: int) -> None:
+    """Ghi một số nguyên có dấu ``k`` ra ``writer`` bằng mã Exp-Golomb ``se(k)``.
+
+    Args:
+        writer: Đối tượng ghi bit hỗ trợ ``write_bits``.
+        k: Số nguyên có dấu cần ghi.
+    """
     code, n = ue_code(se_to_ue(int(k)))
     writer.write_bits(code, n)
 
 
 def decode_ue(reader) -> int:
+    """Đọc và giải mã một số nguyên Exp-Golomb không dấu ``ue(v)`` từ ``reader``.
+
+    Args:
+        reader: Đối tượng đọc bit hỗ trợ ``peek_bits``, ``skip_bits``, ``read_bit``, ``read_bits``.
+
+    Returns:
+        Giá trị nguyên không dấu đã giải mã.
+    """
     # Đếm số bit 0 đứng đầu, rồi đọc phần đuôi cùng độ dài.
     peek = reader.peek_bits(32)
     if peek:
@@ -79,6 +140,14 @@ def decode_ue(reader) -> int:
 
 
 def decode_se(reader) -> int:
+    """Đọc và giải mã một số nguyên Exp-Golomb có dấu ``se(v)`` từ ``reader``.
+
+    Args:
+        reader: Đối tượng đọc bit.
+
+    Returns:
+        Giá trị nguyên có dấu đã giải mã.
+    """
     return ue_to_se(decode_ue(reader))
 
 
@@ -86,6 +155,18 @@ def decode_se(reader) -> int:
 # RLE cho khối 4x4 (16 hệ số đã quét zigzag)
 # ----------------------------------------------------------------------------
 def pack_symbol(run: int, level: int) -> int:
+    """Đóng gói cặp ``(run, level)`` thành một ký hiệu số nguyên duy nhất.
+
+    Args:
+        run: Số hệ số ``0`` liên tiếp đứng trước (``0..15``).
+        level: Biên độ hệ số khác ``0`` trong ``[-32767, 32767]``.
+
+    Returns:
+        Ký hiệu số nguyên ``(run << 16) | (level + 32768)``.
+
+    Raises:
+        ValueError: Nếu ``run`` hoặc ``level`` vượt miền cho phép.
+    """
     if not (0 <= run <= MAX_RUN):
         raise ValueError(f"run ngoài [0, {MAX_RUN}]: {run}")
     if level == 0 or abs(level) > MAX_ABS_LEVEL:
@@ -94,19 +175,41 @@ def pack_symbol(run: int, level: int) -> int:
 
 
 def unpack_symbol(sym: int) -> tuple[int, int]:
+    """Tách ký hiệu số nguyên đã đóng gói về cặp ``(run, level)``.
+
+    Args:
+        sym: Ký hiệu nguyên sinh bởi :func:`pack_symbol`.
+
+    Returns:
+        Cặp ``(run, level)``.
+    """
     return sym >> 16, (sym & 0xFFFF) - LEVEL_OFFSET
 
 
 def clamp_levels(q: np.ndarray) -> np.ndarray:
-    """Kẹp hệ số về [-32767, 32767]. Encoder phải tái tạo bằng giá trị đã kẹp để giữ Zero-Drift."""
+    """Kẹp hệ số về ``[-32767, 32767]`` để đồng bộ tái tạo Zero-Drift với bitstream.
+
+    Args:
+        q: Mảng hệ số lượng tử hóa.
+
+    Returns:
+        Mảng hệ số kiểu ``int32`` đã kẹp miền an toàn.
+    """
     return np.clip(q, -MAX_ABS_LEVEL, MAX_ABS_LEVEL).astype(np.int32, copy=False)
 
 
 def rle_4x4(coeffs: np.ndarray) -> tuple[int, list[int]]:
-    """Mã RLE 1 khối 16 hệ số zigzag.
+    """Mã hóa RLE một khối 16 hệ số ``4x4`` đã quét zigzag.
 
-    Trả (cbf, symbols): cbf = 0 và symbols = [] nếu cả khối bằng 0; ngược lại cbf = 1 và
-    symbols là danh sách ký hiệu (run, level) đã gói, luôn kết thúc bằng EOB_SYMBOL.
+    Args:
+        coeffs: Mảng 16 hệ số lượng tử hóa đã quét zigzag.
+
+    Returns:
+        Cặp ``(cbf, symbols)``: ``cbf = 0`` và ``symbols = []`` nếu khối toàn 0;
+        ngược lại ``cbf = 1`` và ``symbols`` kết thúc bằng ``EOB_SYMBOL``.
+
+    Raises:
+        ValueError: Nếu ``coeffs`` không có đúng 16 phần tử.
     """
     c = np.asarray(coeffs).ravel()
     if c.shape[0] != 16:
@@ -124,7 +227,17 @@ def rle_4x4(coeffs: np.ndarray) -> tuple[int, list[int]]:
 
 
 def unrle_4x4(symbols: Iterable[int]) -> np.ndarray:
-    """Ngược của rle_4x4: danh sách ký hiệu (có hoặc không có EOB ở cuối) -> mảng (16,) int32."""
+    """Giải mã RLE một danh sách ký hiệu về khối 16 hệ số ``4x4`` kiểu ``int32``.
+
+    Args:
+        symbols: Chuỗi ký hiệu ``(run, level)`` đã đóng gói (tùy chọn có ``EOB`` cuối).
+
+    Returns:
+        Mảng 16 hệ số ``(16,)`` kiểu ``int32``.
+
+    Raises:
+        ValueError: Nếu chuỗi RLE vượt quá 16 hệ số.
+    """
     out = np.zeros(16, dtype=np.int32)
     pos = 0
     for sym in symbols:
@@ -140,9 +253,15 @@ def unrle_4x4(symbols: Iterable[int]) -> np.ndarray:
 
 
 def estimate_block_bits(coeffs: np.ndarray) -> int:
-    """Ước lượng nhanh số bit của 1 khối (phục vụ quyết định chế độ Intra ở codec).
+    """Ước lượng nhanh số bit của một khối ``4x4`` phục vụ quyết định chế độ Intra.
 
-    Xấp xỉ mỗi cặp (run, level) bằng độ dài ue(run) + se(level); không cần bảng Huffman.
+    Xấp xỉ mỗi cặp ``(run, level)`` bằng độ dài ``ue(run) + se(level)`` không cần bảng Huffman.
+
+    Args:
+        coeffs: Mảng 16 hệ số lượng tử hóa đã quét zigzag.
+
+    Returns:
+        Số bit ước lượng kiểu ``int``.
     """
     c = np.asarray(coeffs).ravel()
     nz = np.flatnonzero(c)
@@ -160,7 +279,14 @@ def estimate_block_bits(coeffs: np.ndarray) -> int:
 # Canonical Huffman
 # ----------------------------------------------------------------------------
 def huffman_code_lengths(freqs: dict[int, int]) -> dict[int, int]:
-    """Tính độ dài mã Huffman tối ưu (xác định, không phụ thuộc thứ tự dict)."""
+    """Tính độ dài mã Huffman tối ưu xác định (không phụ thuộc thứ tự khóa dict).
+
+    Args:
+        freqs: Bảng ánh xạ ``symbol -> tần suất``.
+
+    Returns:
+        Bảng ánh xạ ``symbol -> độ dài mã (bit)``.
+    """
     items = sorted((s, f) for s, f in freqs.items() if f > 0)
     if not items:
         return {}
@@ -193,23 +319,53 @@ class CanonicalHuffmanCodec:
     LUT_BITS = 10  # tra bảng nhanh cho các mã dài <= 10 bit
 
     def __init__(self, code_lengths: dict[int, int]):
+        """Khởi tạo bảng mã chuẩn tắc từ ánh xạ ``symbol -> code_len``.
+
+        Args:
+            code_lengths: Từ điển ánh xạ ký hiệu sang độ dài mã dương (bit).
+        """
         self.code_lengths: dict[int, int] = {int(s): int(l) for s, l in code_lengths.items()}
         self._build()
 
     # ---- dựng bảng ---------------------------------------------------------
     @classmethod
     def from_frequencies(cls, freqs: dict[int, int]) -> "CanonicalHuffmanCodec":
+        """Dựng bộ mã Canonical Huffman từ bảng tần suất ký hiệu.
+
+        Args:
+            freqs: Từ điển ánh xạ ``symbol -> tần suất``.
+
+        Returns:
+            Thực thể :class:`CanonicalHuffmanCodec`.
+        """
         return cls(huffman_code_lengths(freqs))
 
     @classmethod
     def from_symbols(cls, symbols: Iterable[int]) -> "CanonicalHuffmanCodec":
+        """Dựng bộ mã Canonical Huffman trực tiếp từ chuỗi ký hiệu.
+
+        Args:
+            symbols: Chuỗi ký hiệu đầu vào.
+
+        Returns:
+            Thực thể :class:`CanonicalHuffmanCodec`.
+        """
         return cls.from_frequencies(Counter(symbols))
 
     def sorted_entries(self) -> list[tuple[int, int]]:
-        """Danh sách (symbol, code_len) tăng dần theo (code_len, symbol)."""
+        """Trả danh sách ``(symbol, code_len)`` tăng dần theo ``(code_len, symbol)``.
+
+        Returns:
+            Danh sách các cặp ``(symbol, code_len)`` đã sắp chuẩn tắc.
+        """
         return sorted(self.code_lengths.items(), key=lambda e: (e[1], e[0]))
 
     def _build(self) -> None:
+        """Sinh mã nhị phân chuẩn tắc và bảng tra nhanh ``LUT_BITS`` bit từ độ dài mã.
+
+        Raises:
+            ValueError: Nếu có độ dài mã ``< 1`` hoặc vi phạm bất đẳng thức Kraft.
+        """
         entries = self.sorted_entries()
         self.num_symbols = len(entries)
         self.max_len = entries[-1][1] if entries else 0
@@ -249,13 +405,38 @@ class CanonicalHuffmanCodec:
 
     # ---- mã hóa / giải mã ký hiệu ------------------------------------------
     def encode(self, writer, sym: int) -> None:
+        """Mã hóa và ghi một ký hiệu ``sym`` vào luồng bit.
+
+        Args:
+            writer: Đối tượng ghi bit hỗ trợ ``write_bits``.
+            sym: Ký hiệu cần mã hóa.
+        """
         code, length = self.codes[sym]
         writer.write_bits(code, length)
 
     def code_length(self, sym: int) -> int:
+        """Trả độ dài mã (bit) tương ứng với ký hiệu ``sym``.
+
+        Args:
+            sym: Ký hiệu cần tra độ dài mã.
+
+        Returns:
+            Số bit của từ mã.
+        """
         return self.codes[sym][1]
 
     def decode(self, reader) -> int:
+        """Giải mã một ký hiệu kế tiếp từ luồng bit (ưu tiên bảng tra nhanh).
+
+        Args:
+            reader: Đối tượng đọc bit hỗ trợ ``peek_bits`` và ``skip_bits``.
+
+        Returns:
+            Ký hiệu số nguyên đã giải mã.
+
+        Raises:
+            ValueError: Nếu bảng Huffman rỗng hoặc gặp mã bit không hợp lệ.
+        """
         if self.num_symbols == 0:
             raise ValueError("Bảng Huffman rỗng nhưng bitstream vẫn yêu cầu ký hiệu")
         lb = self._lut_bits
@@ -278,6 +459,15 @@ class CanonicalHuffmanCodec:
 
     # ---- ghi / đọc bảng trong frame header ---------------------------------
     def serialize(self, writer, fmt: str = TABLE_FORMAT_COMPACT) -> None:
+        """Ghi bảng mã Huffman chuẩn tắc vào tiêu đề khung hình.
+
+        Args:
+            writer: Đối tượng ghi bit.
+            fmt: Định dạng bảng (``"compact"`` hoặc ``"plan"``).
+
+        Raises:
+            ValueError: Nếu số ký hiệu vượt ``65535``, ký hiệu âm không hợp lệ hoặc sai ``fmt``.
+        """
         entries = self.sorted_entries()
         if fmt == TABLE_FORMAT_PLAN:
             if len(entries) > 0xFFFF:
@@ -307,6 +497,18 @@ class CanonicalHuffmanCodec:
 
     @classmethod
     def deserialize(cls, reader, fmt: str = TABLE_FORMAT_COMPACT) -> "CanonicalHuffmanCodec":
+        """Đọc bảng mã Huffman từ tiêu đề khung hình và dựng lại bộ giải mã.
+
+        Args:
+            reader: Đối tượng đọc bit.
+            fmt: Định dạng bảng (``"compact"`` hoặc ``"plan"``).
+
+        Returns:
+            Thực thể :class:`CanonicalHuffmanCodec` đã khôi phục.
+
+        Raises:
+            ValueError: Nếu bảng ``compact`` bị hỏng hoặc ``fmt`` không được hỗ trợ.
+        """
         lengths: dict[int, int] = {}
         if fmt == TABLE_FORMAT_PLAN:
             k = reader.read_bits(16)
@@ -336,12 +538,27 @@ class CanonicalHuffmanCodec:
         return cls(lengths)
 
     def table_bits(self, fmt: str = TABLE_FORMAT_COMPACT) -> int:
-        """Số bit bảng chiếm trong frame header (dùng để đo/so sánh)."""
+        """Đo số bit mà bảng mã Huffman chiếm trong tiêu đề khung hình.
+
+        Args:
+            fmt: Định dạng bảng (``"compact"`` hoặc ``"plan"``).
+
+        Returns:
+            Tổng số bit của bảng đã tuần tự hóa.
+        """
 
         class _Counter:
+            """Bộ đếm bit giả lập thay cho ``BitWriter`` khi đo kích thước bảng."""
+
             n = 0
 
             def write_bits(self, val, n):
+                """Cộng dồn số bit ``n`` được yêu cầu ghi.
+
+                Args:
+                    val: Giá trị bị bỏ qua.
+                    n: Số bit cần cộng vào bộ đếm.
+                """
                 self.n += n
 
         c = _Counter()

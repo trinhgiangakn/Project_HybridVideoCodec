@@ -1,4 +1,4 @@
-"""[TV3] Bộ lọc khử khối thích nghi trong vòng lặp (In-loop Adaptive Deblocking Filter).
+"""Bộ lọc khử khối thích nghi trong vòng lặp (In-loop Adaptive Deblocking Filter).
 
 Chạy giống hệt nhau ở cuối vòng tái tạo của Encoder và ở Decoder (giữ Zero-Drift):
   1. Tính độ mạnh biên BS cho mọi cạnh của lưới khối 4x4 (luma):
@@ -29,7 +29,15 @@ except ImportError:
     @overload
     def njit(fn: None = None, **_kwargs: Any) -> Callable[[_F], _F]: ...
     def njit(fn: Any = None, **_kwargs: Any) -> Any:
-        """Fallback no-op decorator khi môi trường chưa cài numba."""
+        """Decorator no-op dự phòng khi môi trường chưa cài đặt ``numba``.
+
+        Args:
+            fn: Hàm cần bọc trực tiếp (hoặc ``None`` khi gọi kèm tham số từ khóa).
+            **_kwargs: Các tham số cấu hình Numba bị bỏ qua.
+
+        Returns:
+            Hàm gốc hoặc decorator giữ nguyên hàm gốc.
+        """
         if fn is None:
             return lambda f: f
         return fn
@@ -66,6 +74,14 @@ INTRA_MODE_VALUES = (0, 1, 5)  # MBMode.I_16x16, I_8x8, P_INTRA
 
 
 def alpha_beta(qp: int) -> tuple[int, int]:
+    """Tra hai ngưỡng lọc khử khối ``(alpha, beta)`` chuẩn H.264 theo ``qp``.
+
+    Args:
+        qp: Tham số lượng tử hóa (tự kẹp về ``[0, 51]``).
+
+    Returns:
+        Cặp ngưỡng nguyên ``(alpha, beta)``.
+    """
     idx = int(np.clip(qp, 0, 51))
     return int(ALPHA_TABLE[idx]), int(BETA_TABLE[idx])
 
@@ -75,11 +91,34 @@ def alpha_beta(qp: int) -> tuple[int, int]:
 # ----------------------------------------------------------------------------
 @njit(cache=True, inline="always")
 def _is_intra(mode: int) -> bool:
+    """Kiểm tra mã chế độ Macroblock có thuộc nhóm Intra hay không.
+
+    Args:
+        mode: Mã số nguyên của chế độ Macroblock.
+
+    Returns:
+        ``True`` nếu là ``I_16x16``, ``I_8x8`` hoặc ``P_INTRA``.
+    """
     return mode == 0 or mode == 1 or mode == 5
 
 
 @njit(cache=True)
 def _bs_pair(mb_modes, mv_field, cbf, pby, pbx, qby, qbx, mb_edge) -> int:
+    """Tính cường độ biên ``BS`` (``0..4``) cho một cặp khối ``4x4`` kề nhau.
+
+    Args:
+        mb_modes: Mảng chế độ từng Macroblock ``(mb_rows, mb_cols)``.
+        mv_field: Trường vector chuyển động ``(mb_rows, mb_cols, 4, 2)``.
+        cbf: Lưới cờ ``CBF`` của các khối ``4x4`` độ sáng.
+        pby: Chỉ số hàng khối ``4x4`` phía ``p``.
+        pbx: Chỉ số cột khối ``4x4`` phía ``p``.
+        qby: Chỉ số hàng khối ``4x4`` phía ``q``.
+        qbx: Chỉ số cột khối ``4x4`` phía ``q``.
+        mb_edge: ``True`` nếu cạnh nằm trên ranh giới Macroblock ``16x16``.
+
+    Returns:
+        Giá trị cường độ biên ``BS`` trong ``0..4``.
+    """
     mp = mb_modes[pby >> 2, pbx >> 2]
     mq = mb_modes[qby >> 2, qbx >> 2]
     if _is_intra(mp) or _is_intra(mq):
@@ -99,6 +138,16 @@ def _bs_pair(mb_modes, mv_field, cbf, pby, pbx, qby, qbx, mb_edge) -> int:
 
 @njit(cache=True)
 def _compute_bs(mb_modes, mv_field, cbf):
+    """Tính hai ma trận cường độ biên dọc và ngang cho lưới khối ``4x4`` toàn khung.
+
+    Args:
+        mb_modes: Mảng chế độ Macroblock ``(mb_rows, mb_cols)`` kiểu ``int32``.
+        mv_field: Trường vector chuyển động ``(mb_rows, mb_cols, 4, 2)`` kiểu ``int16``.
+        cbf: Lưới cờ ``CBF`` kích thước ``(H//4, W//4)`` kiểu ``uint8``.
+
+    Returns:
+        Bộ ``(bs_v, bs_h)`` cùng kích thước ``(H//4, W//4)`` kiểu ``uint8``.
+    """
     h4, w4 = cbf.shape
     bs_v = np.zeros((h4, w4), dtype=np.uint8)  # cạnh dọc bên TRÁI khối (by, bx)
     bs_h = np.zeros((h4, w4), dtype=np.uint8)  # cạnh ngang phía TRÊN khối (by, bx)
@@ -112,7 +161,16 @@ def _compute_bs(mb_modes, mv_field, cbf):
 
 
 def compute_boundary_strength(mb_modes, mv_field, cbf_grid):
-    """Trả (bs_v, bs_h) shape (H//4, W//4) uint8. Hữu ích cho Tab 2 (Frame Inspector)."""
+    """Tính hai ma trận cường độ biên ``(bs_v, bs_h)`` trên lưới khối ``4x4``.
+
+    Args:
+        mb_modes: Mảng chế độ Macroblock ``(mb_rows, mb_cols)``.
+        mv_field: Trường vector chuyển động ``(mb_rows, mb_cols, 4, 2)``.
+        cbf_grid: Lưới cờ ``CBF`` kích thước ``(H//4, W//4)``.
+
+    Returns:
+        Bộ ``(bs_v, bs_h)`` kích thước ``(H//4, W//4)`` kiểu ``uint8``.
+    """
     return _compute_bs(
         np.ascontiguousarray(mb_modes, dtype=np.int32),
         np.ascontiguousarray(mv_field, dtype=np.int16),
@@ -125,6 +183,16 @@ def compute_boundary_strength(mb_modes, mv_field, cbf_grid):
 # ----------------------------------------------------------------------------
 @njit(cache=True, inline="always")
 def _clip3(lo, hi, v):
+    """Kẹp giá trị nguyên ``v`` vào đoạn ``[lo, hi]``.
+
+    Args:
+        lo: Cận dưới.
+        hi: Cận trên.
+        v: Giá trị cần kẹp.
+
+    Returns:
+        Giá trị đã kẹp trong ``[lo, hi]``.
+    """
     if v < lo:
         return lo
     if v > hi:
@@ -134,6 +202,25 @@ def _clip3(lo, hi, v):
 
 @njit(cache=True)
 def _filter_luma_line(p3, p2, p1, p0, q0, q1, q2, q3, bs, alpha, beta, tc0):
+    """Lọc khử khối một hàng/cột 8 mẫu độ sáng quanh cạnh theo cường độ ``bs``.
+
+    Args:
+        p3: Mẫu độ sáng cách cạnh 4 pixel phía ``p``.
+        p2: Mẫu độ sáng cách cạnh 3 pixel phía ``p``.
+        p1: Mẫu độ sáng cách cạnh 2 pixel phía ``p``.
+        p0: Mẫu độ sáng sát cạnh phía ``p``.
+        q0: Mẫu độ sáng sát cạnh phía ``q``.
+        q1: Mẫu độ sáng cách cạnh 2 pixel phía ``q``.
+        q2: Mẫu độ sáng cách cạnh 3 pixel phía ``q``.
+        q3: Mẫu độ sáng cách cạnh 4 pixel phía ``q``.
+        bs: Cường độ biên (``1..4``).
+        alpha: Ngưỡng chênh lệch biên ``alpha(QP)``.
+        beta: Ngưỡng độ phẳng ``beta(QP)``.
+        tc0: Ba giá trị giới hạn chỉnh sửa ứng với ``BS = 1, 2, 3``.
+
+    Returns:
+        Bộ sáu mẫu đã lọc ``(np2, np1, np0, nq0, nq1, nq2)``.
+    """
     np2, np1, np0, nq0, nq1, nq2 = p2, p1, p0, q0, q1, q2
     if not (abs(p0 - q0) < alpha and abs(p1 - p0) < beta and abs(q1 - q0) < beta):
         return np2, np1, np0, nq0, nq1, nq2
@@ -168,6 +255,21 @@ def _filter_luma_line(p3, p2, p1, p0, q0, q1, q2, q3, bs, alpha, beta, tc0):
 
 @njit(cache=True)
 def _filter_chroma_line(p1, p0, q0, q1, bs, alpha, beta, tc0):
+    """Lọc khử khối một hàng/cột 4 mẫu sắc độ quanh cạnh theo cường độ ``bs``.
+
+    Args:
+        p1: Mẫu sắc độ cách cạnh 2 pixel phía ``p``.
+        p0: Mẫu sắc độ sát cạnh phía ``p``.
+        q0: Mẫu sắc độ sát cạnh phía ``q``.
+        q1: Mẫu sắc độ cách cạnh 2 pixel phía ``q``.
+        bs: Cường độ biên (``1..4``).
+        alpha: Ngưỡng chênh lệch biên ``alpha(QP)``.
+        beta: Ngưỡng độ phẳng ``beta(QP)``.
+        tc0: Ba giá trị giới hạn chỉnh sửa ứng với ``BS = 1, 2, 3``.
+
+    Returns:
+        Cặp mẫu sát cạnh sau lọc ``(np0, nq0)``.
+    """
     if not (abs(p0 - q0) < alpha and abs(p1 - p0) < beta and abs(q1 - q0) < beta):
         return p0, q0
     if bs < 4:
@@ -179,6 +281,16 @@ def _filter_chroma_line(p1, p0, q0, q1, bs, alpha, beta, tc0):
 
 @njit(cache=True)
 def _deblock_luma(img, bs_v, bs_h, alpha, beta, tc0):
+    """Áp dụng lọc khử khối tại chỗ trên kênh độ sáng (cạnh dọc trước, cạnh ngang sau).
+
+    Args:
+        img: Mảng độ sáng 2D kiểu ``int32`` được cập nhật trực tiếp.
+        bs_v: Ma trận cường độ biên dọc.
+        bs_h: Ma trận cường độ biên ngang.
+        alpha: Ngưỡng ``alpha(QP)``.
+        beta: Ngưỡng ``beta(QP)``.
+        tc0: Mảng giới hạn chỉnh sửa theo ``BS``.
+    """
     h, w = img.shape
     # 1) Cạnh dọc, từ trái sang phải
     for bx in range(1, w >> 2):
@@ -212,6 +324,16 @@ def _deblock_luma(img, bs_v, bs_h, alpha, beta, tc0):
 
 @njit(cache=True)
 def _deblock_chroma(img, bs_v, bs_h, alpha, beta, tc0):
+    """Áp dụng lọc khử khối tại chỗ trên một kênh sắc độ (cạnh dọc trước, cạnh ngang sau).
+
+    Args:
+        img: Mảng sắc độ 2D kiểu ``int32`` được cập nhật trực tiếp.
+        bs_v: Ma trận cường độ biên dọc của kênh độ sáng.
+        bs_h: Ma trận cường độ biên ngang của kênh độ sáng.
+        alpha: Ngưỡng ``alpha(QP)``.
+        beta: Ngưỡng ``beta(QP)``.
+        tc0: Mảng giới hạn chỉnh sửa theo ``BS``.
+    """
     h, w = img.shape
     for xc in range(4, w, 4):
         bx = xc >> 1  # cạnh luma tương ứng: x_luma = 2*xc -> bx = x_luma / 4
@@ -234,8 +356,22 @@ def _deblock_chroma(img, bs_v, bs_h, alpha, beta, tc0):
 
 
 def deblock_frame(y, cb, cr, mb_modes, mv_field, cbf_grid, qp: int):
-    """Vào: y, cb, cr (uint8), mb_modes (mb_rows, mb_cols), mv_field (mb_rows, mb_cols, 4, 2),
-    cbf_grid (H//4, W//4) bool/uint8 (khối 4x4 luma có hệ số khác 0), qp. Ra: (y_f, cb_f, cr_f) uint8.
+    """Áp dụng bộ lọc khử khối thích nghi trong vòng lặp cho cả 3 kênh Y, Cb, Cr.
+
+    Args:
+        y: Mặt phẳng độ chói ``(H, W)`` kiểu ``uint8``.
+        cb: Mặt phẳng sắc độ Cb ``(H//2, W//2)`` kiểu ``uint8``.
+        cr: Mặt phẳng sắc độ Cr ``(H//2, W//2)`` kiểu ``uint8``.
+        mb_modes: Ma trận chế độ từng Macroblock ``(mb_rows, mb_cols)``.
+        mv_field: Trường vector chuyển động ``(mb_rows, mb_cols, 4, 2)``.
+        cbf_grid: Lưới cờ ``CBF`` kích thước ``(H//4, W//4)`` (có thể ``None``).
+        qp: Tham số lượng tử hóa của khung hình.
+
+    Returns:
+        Bộ ba ``(y_f, cb_f, cr_f)`` kiểu ``uint8`` sau khi lọc.
+
+    Raises:
+        ValueError: Nếu kích thước khung ``y`` không chia hết cho ``16``.
     """
     h, w = y.shape
     if h % 16 or w % 16:

@@ -1,17 +1,16 @@
-"""[TV3] Bộ lọc nội suy FIR 6-tap Half-pixel (chuẩn H.264), tăng tốc bằng Numba.
+"""Bộ lọc nội suy FIR 6-tap Half-pixel (chuẩn H.264), tăng tốc tùy chọn bằng Numba.
 
-Bộ lọc đối xứng h = [1, -5, 20, 20, -5, 1] / 32:
-  * Tổng hệ số = 32/32 = 1  -> giữ nguyên ảnh hằng số (độ lợi DC = 1).
-  * Đối xứng quanh tâm nửa mẫu -> pha tuyến tính, trễ đúng 0.5 mẫu.
-  * H(w) = (40cos(w/2) - 10cos(3w/2) + 2cos(5w/2)) / 32 -> H(0) = 1, H(pi) = 0.
+Bộ lọc đối xứng ``h = [1, -5, 20, 20, -5, 1] / 32``:
+    - Tổng hệ số = 32/32 = 1 -> giữ nguyên ảnh hằng số (độ lợi DC = 1).
+    - Đối xứng quanh tâm nửa mẫu -> pha tuyến tính, trễ nhóm đúng 0.5 mẫu.
+    - ``H(w) = (40cos(w/2) - 10cos(3w/2) + 2cos(5w/2)) / 32`` -> ``H(0) = 1``, ``H(pi) = 0``.
 
-Mặt phẳng ra planes (4, H, W) uint8, đúng quy ước hvc/types.py:
-  planes[0][r, c] = ref[r, c]                (0, 0)
-  planes[1][r, c] = mẫu tại (r, c + 0.5)     (0.5, 0)  - lọc ngang
-  planes[2][r, c] = mẫu tại (r + 0.5, c)     (0, 0.5)  - lọc dọc
-  planes[3][r, c] = mẫu tại (r + 0.5, c + 0.5) (0.5, 0.5) - lọc dọc trên kết quả ngang chưa làm tròn
-TV2 chọn pha bằng phase_idx = ((mv_y & 1) << 1) | (mv_x & 1).
-Biên khung hình được mở rộng bằng kẹp biên (edge clamping).
+Mặt phẳng đầu ra ``planes (4, H, W)`` kiểu ``uint8``:
+    - ``planes[0][r, c] = ref[r, c]`` tại ``(0, 0)``.
+    - ``planes[1][r, c]`` tại ``(0.5, 0)`` (lọc ngang).
+    - ``planes[2][r, c]`` tại ``(0, 0.5)`` (lọc dọc).
+    - ``planes[3][r, c]`` tại ``(0.5, 0.5)`` (lọc dọc trên kết quả ngang chưa làm tròn).
+Chỉ số pha được chọn theo ``phase_idx = ((mv_y & 1) << 1) | (mv_x & 1)``; biên khung được kẹp.
 """
 from __future__ import annotations
 
@@ -28,7 +27,15 @@ except ImportError:
     @overload
     def njit(fn: None = None, **_kwargs: Any) -> Callable[[_F], _F]: ...
     def njit(fn: Any = None, **_kwargs: Any) -> Any:
-        """Fallback no-op decorator khi môi trường chưa cài numba."""
+        """Decorator no-op dự phòng khi môi trường chưa cài đặt ``numba``.
+
+        Args:
+            fn: Hàm cần bọc trực tiếp (hoặc ``None`` khi gọi kèm tham số từ khóa).
+            **_kwargs: Các tham số cấu hình Numba bị bỏ qua.
+
+        Returns:
+            Hàm gốc hoặc decorator giữ nguyên hàm gốc.
+        """
         if fn is None:
             return lambda f: f
         return fn
@@ -38,6 +45,14 @@ FIR_TAPS = np.array([1, -5, 20, 20, -5, 1], dtype=np.int32)
 
 @njit(cache=True, inline="always")
 def _clip_u8(v: int | np.int32) -> int:
+    """Kẹp giá trị nguyên về miền byte không dấu ``[0, 255]``.
+
+    Args:
+        v: Giá trị nguyên đầu vào.
+
+    Returns:
+        Giá trị nguyên đã kẹp trong ``[0, 255]``.
+    """
     if v < 0:
         return 0
     if v > 255:
@@ -47,6 +62,16 @@ def _clip_u8(v: int | np.int32) -> int:
 
 @njit(cache=True, inline="always")
 def _clamp(i: int, lo: int, hi: int) -> int:
+    """Kẹp chỉ số nguyên vào đoạn ``[lo, hi]`` để lặp pixel biên.
+
+    Args:
+        i: Chỉ số cần kẹp.
+        lo: Cận dưới hợp lệ.
+        hi: Cận trên hợp lệ.
+
+    Returns:
+        Chỉ số đã kẹp trong ``[lo, hi]``.
+    """
     if i < lo:
         return lo
     if i > hi:
@@ -56,6 +81,14 @@ def _clamp(i: int, lo: int, hi: int) -> int:
 
 @njit(cache=True)
 def _build_planes(ref: np.ndarray) -> np.ndarray:
+    """Dựng 4 mặt phẳng half-pel từ kênh độ sáng tham chiếu bằng lọc FIR 6-tap.
+
+    Args:
+        ref: Mặt phẳng độ sáng tham chiếu ``(H, W)`` kiểu ``uint8``.
+
+    Returns:
+        Mảng 4 mặt phẳng ``(4, H, W)`` kiểu ``uint8``.
+    """
     h, w = ref.shape
     out = np.empty((4, h, w), dtype=np.uint8)
     hmid = np.empty((h, w), dtype=np.int32)  # tổng lọc ngang CHƯA làm tròn (độ chính xác int32)
@@ -103,7 +136,17 @@ def _build_planes(ref: np.ndarray) -> np.ndarray:
 
 
 def build_halfpel_planes(ref_y: np.ndarray) -> np.ndarray:
-    """Vào: ref_y (H, W) uint8. Ra: planes (4, H, W) uint8 ứng với 4 pha (0,0), (0.5,0), (0,0.5), (0.5,0.5)."""
+    """Tính 4 mặt phẳng nội suy half-pel ``(0,0), (0.5,0), (0,0.5), (0.5,0.5)``.
+
+    Args:
+        ref_y: Mặt phẳng độ sáng tham chiếu ``(H, W)`` kiểu ``uint8``.
+
+    Returns:
+        Mảng 4 mặt phẳng nội suy ``(4, H, W)`` kiểu ``uint8``.
+
+    Raises:
+        ValueError: Nếu ``ref_y`` không phải mảng 2 chiều.
+    """
     ref = np.ascontiguousarray(ref_y, dtype=np.uint8)
     if ref.ndim != 2:
         raise ValueError(f"ref_y phải là mảng 2 chiều, nhận shape {ref.shape}")

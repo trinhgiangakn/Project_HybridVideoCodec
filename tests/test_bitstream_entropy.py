@@ -1,4 +1,4 @@
-"""[TV3] Kiểm thử round-trip tầng bit, Exp-Golomb, RLE 4x4, Canonical Huffman và header .dvid."""
+"""Kiểm thử round-trip tầng bit, Exp-Golomb, RLE ``4x4``, Canonical Huffman và header ``.dvid``."""
 import numpy as np
 import pytest
 
@@ -28,6 +28,7 @@ from hvc.entropy import (
 
 
 def test_random_odd_bit_lengths_roundtrip():
+    """Kiểm chứng ghi và đọc lại 5000 trường bit có độ dài lẻ ngẫu nhiên."""
     rng = np.random.default_rng(0)
     fields = []
     w = BitWriter()
@@ -45,6 +46,7 @@ def test_random_odd_bit_lengths_roundtrip():
 
 
 def test_single_bits_and_alignment():
+    """Kiểm chứng ghi/đọc từng bit đơn lẻ và thao tác căn ranh giới byte."""
     w = BitWriter()
     bits = [1, 0, 1, 1, 0, 0, 1]
     for b in bits:
@@ -60,6 +62,7 @@ def test_single_bits_and_alignment():
 
 
 def test_read_past_end_raises():
+    """Kiểm chứng ``BitReader`` ném ``DvidFormatError`` khi đọc vượt cuối luồng."""
     r = BitReader(b"\x80")
     r.read_bits(8)
     with pytest.raises(DvidFormatError):
@@ -67,6 +70,7 @@ def test_read_past_end_raises():
 
 
 def test_exp_golomb_known_codes():
+    """Kiểm chứng mã Exp-Golomb ``ue(v)`` với các giá trị chuẩn ``0..3``."""
     w = BitWriter()
     for v in (0, 1, 2, 3):
         encode_ue(w, v)
@@ -75,6 +79,7 @@ def test_exp_golomb_known_codes():
 
 
 def test_ue_se_roundtrip_range():
+    """Kiểm chứng giải mã ngược chính xác ``ue(v)`` và ``se(v)`` trên ``[-1024, 1024]``."""
     w = BitWriter()
     values = list(range(-1024, 1025))
     for v in values:
@@ -91,6 +96,7 @@ def test_ue_se_roundtrip_range():
 
 
 def test_ue_very_large_value():
+    """Kiểm chứng nhánh giải mã chậm của ``ue(v)`` với giá trị rất lớn (``> 2^40``)."""
     w = BitWriter()
     big = (1 << 40) + 12345
     w.write_ue(big)
@@ -98,6 +104,7 @@ def test_ue_very_large_value():
 
 
 def test_rle_4x4_basic():
+    """Kiểm chứng mã hóa và giải mã RLE ``4x4`` cho khối toàn 0 và khối thưa."""
     assert rle_4x4(np.zeros(16, dtype=np.int32)) == (0, [])
     c = np.zeros(16, dtype=np.int32)
     c[0], c[3], c[15] = 5, -2, 1
@@ -107,6 +114,15 @@ def test_rle_4x4_basic():
 
 
 def _random_blocks(rng, n):
+    """Sinh ngẫu nhiên ``n`` khối 16 hệ số ``4x4`` thưa để kiểm thử RLE và Huffman.
+
+    Args:
+        rng: Bộ sinh số ngẫu nhiên NumPy.
+        n: Số lượng khối cần sinh.
+
+    Returns:
+        Mảng hệ số ``(n, 16)`` kiểu ``int32``.
+    """
     blocks = np.zeros((n, 16), dtype=np.int32)
     for b in blocks:
         k = int(rng.integers(0, 7))
@@ -118,6 +134,11 @@ def _random_blocks(rng, n):
 
 @pytest.mark.parametrize("fmt", [TABLE_FORMAT_PLAN, TABLE_FORMAT_COMPACT])
 def test_rle_with_canonical_huffman_roundtrip(fmt):
+    """Kiểm chứng khôi phục chính xác RLE + Canonical Huffman với định dạng bảng ``fmt``.
+
+    Args:
+        fmt: Định dạng tuần tự hóa bảng Huffman (``"plan"`` hoặc ``"compact"``).
+    """
     rng = np.random.default_rng(1)
     blocks = _random_blocks(rng, 3000)
     encoded = [rle_4x4(b) for b in blocks]
@@ -148,6 +169,7 @@ def test_rle_with_canonical_huffman_roundtrip(fmt):
 
 
 def test_canonical_codes_are_prefix_free_and_ordered():
+    """Kiểm chứng bảng mã chuẩn tắc có tính tiền tố và thỏa đẳng thức Kraft."""
     freqs = {i: int(f) for i, f in enumerate(np.random.default_rng(2).integers(1, 1000, size=200))}
     codec = CanonicalHuffmanCodec.from_frequencies(freqs)
     words = sorted(format(c, f"0{l}b") for c, l in codec.codes.values())
@@ -158,6 +180,7 @@ def test_canonical_codes_are_prefix_free_and_ordered():
 
 
 def test_huffman_long_codes_beyond_lut():
+    """Kiểm chứng giải mã chính xác các mã Huffman dài hơn bảng tra nhanh ``LUT_BITS``."""
     # Tần suất Fibonacci tạo mã dài > LUT_BITS để kiểm tra đường giải mã chậm
     fib = [1, 1]
     while len(fib) < 22:
@@ -174,6 +197,11 @@ def test_huffman_long_codes_beyond_lut():
 
 @pytest.mark.parametrize("fmt", [TABLE_FORMAT_PLAN, TABLE_FORMAT_COMPACT])
 def test_huffman_edge_cases_zero_and_one_symbol(fmt):
+    """Kiểm chứng hai trường hợp biên của bảng Huffman (0 ký hiệu và 1 ký hiệu).
+
+    Args:
+        fmt: Định dạng tuần tự hóa bảng Huffman (``"plan"`` hoặc ``"compact"``).
+    """
     empty = CanonicalHuffmanCodec({})
     w = BitWriter()
     empty.serialize(w, fmt)
@@ -191,6 +219,7 @@ def test_huffman_edge_cases_zero_and_one_symbol(fmt):
 
 
 def test_compact_table_is_smaller_than_plan_table():
+    """Kiểm chứng định dạng bảng Huffman gọn nhỏ hơn đáng kể so với bảng đầy đủ."""
     rng = np.random.default_rng(3)
     syms = [s for b in _random_blocks(rng, 2000) for s in rle_4x4(b)[1]]
     codec = CanonicalHuffmanCodec.from_symbols(syms)
@@ -198,6 +227,11 @@ def test_compact_table_is_smaller_than_plan_table():
 
 
 def _sample_dvid():
+    """Tạo một tệp ``.dvid`` mẫu tối giản phục vụ kiểm thử đọc/ghi header.
+
+    Returns:
+        Dữ liệu byte của tệp ``.dvid`` mẫu.
+    """
     hdr = DvidHeader(orig_w=352, orig_h=288, fps_num=30, fps_den=1, num_frames=2, gop_size=15, base_qp=26, flags=7)
     w = BitWriter()
     write_frame_header(w, "P", 31, 3)
@@ -206,6 +240,7 @@ def _sample_dvid():
 
 
 def test_dvid_header_roundtrip():
+    """Kiểm chứng đóng gói và phân tích đúng cả file header 32 byte lẫn frame header."""
     data = _sample_dvid()
     hdr = parse_file_header(data)
     assert (hdr.orig_w, hdr.orig_h, hdr.fps, hdr.num_frames, hdr.gop_size, hdr.base_qp, hdr.flags) == (
@@ -217,6 +252,7 @@ def test_dvid_header_roundtrip():
 
 
 def test_dvid_wrong_magic_detected():
+    """Kiểm chứng ``parse_file_header`` từ chối tệp có chuỗi magic không hợp lệ."""
     data = bytearray(_sample_dvid())
     data[0:4] = b"XVID"
     with pytest.raises(DvidFormatError, match="magic"):
@@ -224,6 +260,7 @@ def test_dvid_wrong_magic_detected():
 
 
 def test_dvid_wrong_crc_detected():
+    """Kiểm chứng ``parse_file_header`` phát hiện bit bị lật thông qua mã CRC32."""
     data = bytearray(_sample_dvid())
     data[-1] ^= 0x01  # lật 1 bit trong payload
     with pytest.raises(DvidFormatError, match="CRC"):

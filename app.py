@@ -325,7 +325,15 @@ def _render_active_context_bar(
     profile: str,
     parity: bool,
 ) -> None:
-    """Hiển thị thanh tóm tắt ngữ cảnh phiên mã hóa hiện tại dùng chung cho cả 3 tab."""
+    """Hiển thị thanh tóm tắt ngữ cảnh phiên mã hóa hiện tại dùng chung cho cả 3 tab.
+
+    Args:
+        source_name: Tên nguồn video hiển thị trên thanh trạng thái.
+        frames: Danh sách khung hình RGB gốc của phiên hiện tại.
+        cfg: Cấu hình bộ mã hóa :class:`CodecConfig` đang áp dụng.
+        profile: Tên hồ sơ bitstream ``.dvid`` (``"optimized"`` hoặc ``"plan"``).
+        parity: Kết quả xác minh khớp bit Zero-Drift giữa Encoder và Decoder.
+    """
     h, w = frames[0].shape[:2]
     rc_tag = (
         f"CBR {cfg.target_bitrate_kbps:.0f} kbps"
@@ -356,7 +364,12 @@ def _render_active_context_bar(
 
 
 def _card_header(title: str, subtitle: str = "") -> None:
-    """Hiển thị tiêu đề và mô tả ngắn bên trong thẻ nội dung."""
+    """Hiển thị tiêu đề và mô tả ngắn bên trong thẻ nội dung.
+
+    Args:
+        title: Tiêu đề chính của thẻ.
+        subtitle: Dòng mô tả phụ tùy chọn đặt ngay dưới tiêu đề.
+    """
     st.markdown(f'<div class="hvc-card-title">{title}</div>', unsafe_allow_html=True)
     if subtitle:
         st.markdown(f'<div class="hvc-card-desc">{subtitle}</div>', unsafe_allow_html=True)
@@ -657,7 +670,12 @@ def run_codec(
 # Vẽ biểu đồ Matplotlib thẩm mỹ cao (dpi=130)
 # =============================================================================
 def _style(ax: plt.Axes, title: Optional[str] = None) -> None:
-    """Áp dụng kiểu trục lưới gọn sạch đồng bộ với giao diện sáng."""
+    """Áp dụng kiểu trục lưới gọn sạch đồng bộ với giao diện sáng.
+
+    Args:
+        ax: Đối tượng trục Matplotlib cần định dạng.
+        title: Tiêu đề trục tùy chọn (căn trái).
+    """
     ax.set_facecolor("#FFFFFF")
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
@@ -672,7 +690,12 @@ def _style(ax: plt.Axes, title: Optional[str] = None) -> None:
 
 
 def _img_ax(ax: plt.Axes, title: str) -> None:
-    """Ẩn trục tọa độ cho khung ảnh minh họa DSP."""
+    """Ẩn trục tọa độ cho khung ảnh minh họa DSP.
+
+    Args:
+        ax: Đối tượng trục Matplotlib hiển thị ảnh.
+        title: Tiêu đề khung ảnh (căn trái).
+    """
     ax.set_xticks([])
     ax.set_yticks([])
     for s in ax.spines.values():

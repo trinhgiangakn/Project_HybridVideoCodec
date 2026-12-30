@@ -1,3 +1,5 @@
+"""Gói lõi ``hvc`` xuất các kiểu dữ liệu, cấu hình và hằng số dùng chung của codec H.264-lite."""
+
 from hvc.types import (
     CHROMA_4X4_OFFSETS,
     MB_4X4_OFFSETS,

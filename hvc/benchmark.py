@@ -1141,9 +1141,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"Đã lưu CSV:  {csv_path}")
     for seq_res in results:
         if seq_res.bd_rate_y_pct is not None:
+            psnr_str = (
+                f"{seq_res.bd_psnr_y_db:+.2f} dB"
+                if seq_res.bd_psnr_y_db is not None
+                else "N/A"
+            )
             print(
                 f"[{seq_res.sequence}] BD-Rate(Y)={seq_res.bd_rate_y_pct:+.2f}%, "
-                f"BD-PSNR(Y)={seq_res.bd_psnr_y_db:+.2f} dB"
+                f"BD-PSNR(Y)={psnr_str}"
             )
         elif seq_res.bd_note:
             print(f"[{seq_res.sequence}] {seq_res.bd_note}")
