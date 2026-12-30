@@ -72,7 +72,7 @@ class RateController:
         - ``T_I / T_P = i_to_p_ratio`` (mặc định ``3.5``)
 
     Cập nhật bộ đệm ảo VBV sau mỗi khung ``t``:
-        - ``d_t = d_{t-1} + R_{t-1} - R_bar``
+        - ``d_t = d_{t-1} + R_t - R_bar``
 
     Cập nhật tham số lượng tử hóa ``QP`` (mô hình R--Q trên miền log2):
         - ``delta_QP = round(6 * g_rq * log2(R_actual / T_frame) + g_vbv * (d_t / R_bar)
@@ -271,7 +271,7 @@ class RateController:
         ):
             self.reset_gop()
 
-        # 1. Cập nhật bộ đệm ảo VBV: d_t = d_{t-1} + R_{t-1} - R_bar.
+        # 1. Cập nhật bộ đệm ảo VBV: d_t = d_{t-1} + R_t - R_bar.
         self.vbv_fullness = _clamp_float(
             self.vbv_fullness + actual_bits - self.avg_frame_bits,
             -self.vbv_size,

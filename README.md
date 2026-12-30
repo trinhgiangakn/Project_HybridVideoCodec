@@ -8,10 +8,10 @@ Hệ thống mã hóa và giải mã video lai (**Hybrid H.264-lite Video Codec*
 
 ## 1. Tổng quan & Điểm nổi bật
 
-- **Tự cài đặt trọn vẹn các khối DSP cốt lõi:** chuyển đổi màu BT.601 YCbCr 4:2:0, dự đoán nội khung nhân quả (Causal Intra), biến đổi trực giao số nguyên Integer 4×4 DCT/IDCT & lượng tử hóa Deadzone, 3 thuật toán ước lượng chuyển động (Full Search, Diamond Search, 2D-FFT Phase Correlation), bộ lọc nội suy FIR 6-tap Half-pixel, bộ lọc khử khối thích nghi trong vòng lặp (In-loop Adaptive Deblocking Filter) và điều khiển tốc độ vòng đóng CBR/VBV.
+- **Tự cài đặt trọn vẹn các khối DSP cốt lõi:** đệm biên bội số 16 và chuyển đổi màu BT.601 dải đầy đủ (quy ước JFIF) YCbCr 4:2:0, dự đoán nội khung nhân quả (Causal Intra), biến đổi trực giao số nguyên Integer 4×4 DCT/IDCT & lượng tử hóa Deadzone, 3 thuật toán ước lượng chuyển động (Full Search, Diamond Search, 2D-FFT Phase Correlation), bộ lọc nội suy FIR 6-tap Half-pixel, bộ lọc khử khối thích nghi trong vòng lặp (In-loop Adaptive Deblocking Filter) và điều khiển tốc độ vòng đóng CBR/VBV.
 - **Khớp bit tuyệt đối (Zero-Drift 100%):** vòng tái tạo cục bộ của bộ mã hóa và bộ giải mã độc lập dùng chung hàm tái tạo Macroblock và bộ lọc khử khối, đảm bảo `np.array_equal == True` trên cả 3 kênh `Y, Cb, Cr` qua mọi tổ hợp cấu hình.
 - **Định dạng container nhị phân `.dvid` thực tế:** header cố định 32 byte (magic `b"DVID"`, cờ cấu hình, FPS, GOP, QP, kiểm lỗi `CRC32`), hỗ trợ cả 2 hồ sơ bitstream (`optimized` với bảng Canonical Huffman gọn + ánh xạ mode P-frame, và `plan` đầy đủ).
-- **Đánh giá định lượng công bằng:** đối chứng trực tiếp với MJPEG Baseline 3 kênh màu (có header `MJP8` và bảng Huffman riêng theo khung) trên bộ 4 chuỗi chuẩn CIF (`foreman`, `akiyo`, `mobile`, `coastguard`) qua PSNR, YUV-PSNR (trọng số ITU `6:1:1`), SSIM (cửa sổ Gauss 11×11), bitrate thực tế trên đĩa, BD-Rate và BD-PSNR (nội suy PCHIP).
+- **Đánh giá định lượng minh bạch:** đối chứng trực tiếp với MJPEG Baseline 3 kênh màu (có header `MJP8` và bảng Huffman riêng theo khung) trên bộ 4 chuỗi chuẩn CIF (`foreman`, `akiyo`, `mobile`, `coastguard`), kèm kịch bản đối chứng bổ sung với `libjpeg` (Pillow 4:2:0, `scripts/compare_libjpeg.py`) qua PSNR, YUV-PSNR (trọng số ITU `6:1:1`), SSIM (cửa sổ Gauss 11×11), bitrate thực tế trên đĩa, BD-Rate và BD-PSNR (nội suy PCHIP).
 - **Giao diện web trực quan 3 tab:** phát song song 3 luồng video (Gốc / MJPEG / Hybrid `.dvid`), soi ảnh tĩnh pixel gốc, kiểm tra trường vector chuyển động / bản đồ chế độ MB / phần dư / Deblocking theo từng frame, quét R–D và chạy ablation trực tiếp trên trình duyệt.
 
 ---
@@ -23,7 +23,7 @@ Hệ thống mã hóa và giải mã video lai (**Hybrid H.264-lite Video Codec*
 ```mermaid
 flowchart LR
     subgraph ENC["Bộ mã hóa lai (Zero-Drift Encoder)"]
-        A["Video RGB -> YCbCr 4:2:0"] --> B["Phát hiện đổi cảnh & Chia GOP (I / P)"]
+        A["Đệm biên x16 -> YCbCr 4:2:0"] --> B["Phát hiện đổi cảnh & Chia GOP (I / P)"]
         B --> C["Dự đoán Intra / Inter (ME + MC + RDO)"]
         B --> D["Trừ tạo phần dư"]
         C --> D
@@ -59,7 +59,7 @@ flowchart LR
 | **3. Ước lượng & bù chuyển động** | `hvc/motion_estimation.py`, `hvc/motion_compensation.py` | Full Search, Diamond Search (LDSP + SDSP) và 2D-FFT Phase Correlation (cửa sổ Hann 2D + phổ chéo chuẩn hóa + IFFT2 + nội suy parabol) kèm tinh chỉnh 8 điểm half-pel; Median MVP nhân quả và nội suy Chroma 1/4-pel. |
 | **4. RDO & Rate Control** | `hvc/mode_decision.py`, `hvc/rate_control.py` | Phát hiện chuyển cảnh (`MAD >= 28` và tương quan histogram `< 0.65`); tối ưu Lagrangian $J = D + \lambda(QP) R$ giữa `P_SKIP`, `P_16x16`, `P_8x8`, `P_INTRA`; điều khiển CBR vòng đóng dùng ngân sách GOP ($I:P = 3.5$), bộ đệm ảo VBV và mô hình R–Q ($|\Delta QP| \le 4$). |
 | **5. Bộ lọc vòng lặp & `.dvid`** | `hvc/halfpel_fir.py`, `hvc/deblocking.py`, `hvc/entropy.py`, `hvc/bitstream.py`, `hvc/codec.py` | Bộ lọc FIR 6-tap `[1, -5, 20, 20, -5, 1] / 32` (4 pha, giữ `int32` trung gian); In-loop Adaptive Deblocking (BS 0–4, bảng $\alpha, \beta, t_{C0}$); Exp-Golomb `ue/se`, `CBF` + `rle_4x4`, Canonical Huffman và container `.dvid` kiểm lỗi CRC32. |
-| **6. Đối chứng & đánh giá** | `hvc/mjpeg_baseline.py`, `hvc/metrics.py`, `hvc/benchmark.py` | MJPEG Baseline 3 kênh màu (8×8 DCT, `Q50_LUMA`/`Q50_CHROMA`, DPCM DC, RLE AC, Huffman, header `MJP8`); PSNR, YUV-PSNR (`6:1:1`), SSIM (Gauss 11×11), bitrate thực (kbps, cơ số 1000), `compute_bd_rate` và `compute_bd_rate_and_bd_psnr` (PCHIP). |
+| **6. Đối chứng & đánh giá** | `hvc/mjpeg_baseline.py`, `hvc/metrics.py`, `hvc/benchmark.py`, `scripts/compare_libjpeg.py` | MJPEG Baseline 3 kênh màu (8×8 DCT, `Q50_LUMA`/`Q50_CHROMA`, DPCM DC, RLE AC, Huffman, header `MJP8`); đối chứng bổ sung `libjpeg` (Pillow 4:2:0); PSNR, YUV-PSNR (`6:1:1`), SSIM (Gauss 11×11), bitrate thực (kbps, cơ số 1000), `compute_bd_rate` và `compute_bd_rate_and_bd_psnr` (PCHIP). |
 
 ---
 
@@ -95,6 +95,7 @@ Project_HybridVideoCodec/
 ├── report_figures/
 │   └── .gitkeep                       # Thư mục lưu 6 biểu đồ PNG báo cáo (300 DPI)
 ├── scripts/
+│   ├── compare_libjpeg.py             # Đối chứng R–D giữa Hybrid .dvid, MJP8 và libjpeg (Pillow 4:2:0)
 │   └── generate_report_figures.py     # Xuất 6 biểu đồ (R–D, BD, 3 thuật toán ME, 2D-FFT, CBR VBV, DSP)
 ├── tests/
 │   ├── __init__.py
@@ -181,12 +182,16 @@ print(f"Kích thước .dvid: {len(bitstream)} bytes | Khớp bit Zero-Drift: {p
 # Chạy đối chứng MJPEG vs Hybrid trên 4 chuỗi CIF (tự tải nếu thiếu)
 python -m hvc.benchmark --auto-download --max-frames 30
 
+# Đối chứng bổ sung Hybrid .dvid với MJP8 và libjpeg (Pillow 4:2:0) trên 15 khung
+python scripts/compare_libjpeg.py --max-frames 15
+
 # Xuất 6 biểu đồ PNG độ phân giải cao (300 DPI) vào report_figures/
 python scripts/generate_report_figures.py
 ```
 
 Kết quả đầu ra:
 - `results/benchmark_results.json` và `results/benchmark_results.csv` (số liệu chi tiết R–D, BD-Rate, BD-PSNR, FPS, `dpb_parity_ok`).
+- `results/libjpeg_comparison.json` (kết quả đối chứng 15 khung trên 4 chuỗi CIF, $q \in \{15, 35, 60, 85\}$: BD-Rate Y trung bình **`−75.77%`** vs `MJP8`, **`−73.36%`** vs `libjpeg` chuẩn và **`−71.66%`** vs `libjpeg` `optimize=True`).
 - `results/me_comparison.json` và `results/cbr_vbv_trace.json` (số liệu so sánh 3 thuật toán ME và vết hội tụ CBR/VBV 30 frame).
 - `report_figures/fig1_rd_curves_hybrid_vs_mjpeg.png` (đường cong R–D của 4 chuỗi CIF).
 - `report_figures/fig2_bd_rate_psnr_summary.png` (biểu đồ cột BD-Rate & BD-PSNR).
@@ -217,7 +222,7 @@ python -m pytest -v tests/
 
 | Thành viên | Nhánh Git | Trụ cột DSP | Module sở hữu |
 | :--- | :--- | :--- | :--- |
-| **Trịnh Văn Giang** | `feat/giang-transform-intra` | BT.601 YCbCr 4:2:0, Causal Intra, Integer 4×4 DCT/IDCT & Deadzone Quant, MJPEG Baseline 3 kênh, PSNR/SSIM/BD-Rate | `hvc/data_utils.py`, `hvc/color_io.py`, `hvc/intra.py`, `hvc/transform_quant.py`, `hvc/mjpeg_baseline.py`, `hvc/metrics.py`, `hvc/benchmark.py` |
+| **Trịnh Văn Giang** | `feat/giang-transform-intra` | BT.601 YCbCr 4:2:0, Causal Intra, Integer 4×4 DCT/IDCT & Deadzone Quant, MJPEG Baseline 3 kênh, PSNR/SSIM/BD-Rate | `hvc/data_utils.py`, `hvc/color_io.py`, `hvc/intra.py`, `hvc/transform_quant.py`, `hvc/mjpeg_baseline.py`, `hvc/metrics.py`, `hvc/benchmark.py`, `scripts/compare_libjpeg.py` |
 | **Phùng Minh Hiếu** | `feat/hieu-motion-rdo` | Full Search, Diamond Search, 2D-FFT Phase Correlation (Hann + IFFT2), Median MVP, Lagrangian RDO, CBR/VBV Rate Control | `hvc/motion_estimation.py`, `hvc/motion_compensation.py`, `hvc/mode_decision.py`, `hvc/rate_control.py`, `scripts/generate_report_figures.py` |
 | **Nguyễn Đức Duân** | `feat/duan-filters-codec-ui` | 6-tap FIR Half-pixel, In-loop Adaptive Deblocking, BitWriter/Reader `.dvid`, Exp-Golomb + RLE + Canonical Huffman, Zero-Drift Loop, Streamlit UI | `hvc/halfpel_fir.py`, `hvc/deblocking.py`, `hvc/bitstream.py`, `hvc/entropy.py`, `hvc/codec.py`, `app.py` |
 

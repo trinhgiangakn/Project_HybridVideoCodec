@@ -977,7 +977,7 @@ def plot_cbr_vbv_rate_control(
     ax3.fill_between(fidx, 0.0, vbv_kb, where=(vbv_kb < 0), color="#86EFAC", alpha=0.55, interpolate=True, label="Dư ngân sách (d_t < 0)")
     ax3.plot(fidx, vbv_kb, "-o", color="#0F172A", lw=1.8, ms=3.8)
     ax3.axhline(0.0, color="#334155", lw=1.0, linestyle="--")
-    ax3.set_title(r"Mức đầy bộ đệm ảo VBV ($d_t = d_{t-1} + R_{t-1} - \bar{R}$)")
+    ax3.set_title(r"Mức đầy bộ đệm ảo VBV ($d_t = d_{t-1} + R_t - \bar{R}$)")
     ax3.set_xlabel("Chỉ số frame (t)")
     ax3.set_ylabel("Độ lệch bộ đệm (kbits)")
     ax3.legend(loc="best", fontsize=8.0)
